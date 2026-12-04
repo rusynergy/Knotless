@@ -27,6 +27,8 @@ struct AppWebView: UIViewRepresentable {
         return view
     }
 
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
     static func dismantleUIView(_ uiView: WKWebView, coordinator: VPNController) {
         uiView.configuration.userContentController.removeScriptMessageHandler(forName: "vpn", contentWorld: .page)
     }
