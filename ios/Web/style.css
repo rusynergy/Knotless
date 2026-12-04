@@ -1,0 +1,53 @@
+:root {
+  color-scheme: light dark;
+  font: 16px -apple-system, system-ui, sans-serif;
+  --surface: #f0f3f5;
+  --ink: #16252a;
+  --muted: #4a636a;
+  --card: #fff;
+  --line: #b6c8ce;
+  --accent: #006f63;
+  --danger: #942a37;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --surface: #11191c;
+    --ink: #eff8fa;
+    --muted: #b5c8cb;
+    --card: #1c272a;
+    --line: #577078;
+    --accent: #15776a;
+    --danger: #ff9aa7;
+  }
+}
+
+body { margin: 0; background: var(--surface); color: var(--ink); }
+main { max-width: 32rem; margin: auto; padding: 1.5rem; }
+h1 { margin: 0; font-size: 2rem; }
+p { color: var(--muted); line-height: 1.5; }
+form { display: grid; gap: .75rem; background: var(--card); padding: 1rem; border-radius: 1rem; }
+form p { margin: 0 0 .25rem; }
+label { font-weight: 600; }
+textarea {
+  box-sizing: border-box;
+  width: 100%;
+  padding: .65rem;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  font: 16px ui-monospace, monospace;
+}
+button {
+  min-height: 3rem;
+  border: 0;
+  border-radius: .5rem;
+  background: var(--accent);
+  color: #fff;
+  font: inherit;
+  font-weight: 600;
+}
+button:disabled, textarea:disabled { opacity: .65; }
+#error { color: var(--danger); }
+#error:empty { display: none; }

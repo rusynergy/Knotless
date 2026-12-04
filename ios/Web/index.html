@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Knotless</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>Knotless</h1>
+      <p id="status" role="status">Загрузка…</p>
+    </header>
+    <form>
+      <p>Настройки VPN хранятся на устройстве. Трафик по правилам proxy идёт через выбранный сервер. Системные DNS-запросы в туннеле идут через него к Quad9.</p>
+      <label for="link">Ссылка VLESS</label>
+      <textarea id="link" rows="3" placeholder="vless://" autocapitalize="off" autocomplete="off" spellcheck="false" required></textarea>
+      <label for="rules">Правила RoutingA</label>
+      <textarea id="rules" rows="7" autocapitalize="off" autocomplete="off" spellcheck="false"></textarea>
+      <button id="toggle" type="submit" disabled>Подключить</button>
+      <p id="error" role="alert"></p>
+    </form>
+  </main>
+</body>
+</html>

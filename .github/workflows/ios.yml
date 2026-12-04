@@ -1,0 +1,66 @@
+name: iOS build
+
+on:
+  push:
+    branches: [codex/ios-testflight]
+    paths: [ios/**, src/domain.ts, src/fragment-config.ts, package*.json, .github/workflows/ios.yml]
+  workflow_dispatch:
+    inputs:
+      testflight:
+        description: Upload a signed build to internal TestFlight
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: inputs.testflight != true
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: brew install xcodegen
+      - run: bash ios/prepare-apple.sh
+      - name: Build for iPhone
+        run: |
+          xcodebuild -project ios/Knotless.xcodeproj -scheme Knotless -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath ios/.build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO build
+
+  testflight:
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    runs-on: macos-26
+    timeout-minutes: 35
+    environment: ios-testflight
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: brew install xcodegen
+      - run: bash ios/prepare-apple.sh
+      - name: Sign and upload
+        env:
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+          KNOTLESS_BUNDLE_ID: ${{ vars.KNOTLESS_BUNDLE_ID }}
+          APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_TUNNEL_PROFILE_BASE64: ${{ secrets.APPLE_TUNNEL_PROFILE_BASE64 }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+        run: bash ios/testflight.sh

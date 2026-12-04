@@ -1,0 +1,70 @@
+name: Knotless
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1"
+    MARKETING_VERSION: "0.4.0"
+    CURRENT_PROJECT_VERSION: "1"
+    KNOTLESS_BUNDLE_ID: app.knotless.ios
+    KNOTLESS_KEYCHAIN_GROUP: $(AppIdentifierPrefix)$(KNOTLESS_BUNDLE_ID).shared
+targets:
+  Knotless:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      - path: .build/Web
+        type: folder
+      - path: .build/Assets.xcassets
+    dependencies:
+      - target: PacketTunnel
+        embed: true
+    info:
+      path: .build/App-Info.plist
+      properties:
+        CFBundleDisplayName: Knotless
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        KnotlessKeychainGroup: $(KNOTLESS_KEYCHAIN_GROUP)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(KNOTLESS_BUNDLE_ID)
+        CODE_SIGN_ENTITLEMENTS: Shared/VPN.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: $(KNOTLESS_APP_PROFILE)
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  PacketTunnel:
+    type: app-extension
+    platform: iOS
+    sources:
+      - Tunnel
+      - Shared
+      - path: .build/Geo
+        type: folder
+    dependencies:
+      - framework: .build/LibXray.xcframework
+        embed: false
+      - sdk: libresolv.tbd
+    info:
+      path: .build/Tunnel-Info.plist
+      properties:
+        KnotlessKeychainGroup: $(KNOTLESS_KEYCHAIN_GROUP)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).PacketTunnelProvider
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(KNOTLESS_BUNDLE_ID).tunnel
+        CODE_SIGN_ENTITLEMENTS: Shared/VPN.entitlements
+        PROVISIONING_PROFILE_SPECIFIER: $(KNOTLESS_TUNNEL_PROFILE)
+        APPLICATION_EXTENSION_API_ONLY: YES
+schemes:
+  Knotless:
+    build:
+      targets:
+        Knotless: all
+    archive:
+      config: Release
