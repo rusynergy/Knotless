@@ -13,6 +13,7 @@ final class ClientModel: ObservableObject {
     @Published private(set) var defaultRules = ""
     @Published private(set) var diagnostics: [String] = []
     @Published private(set) var delays: [String: Int] = [:]
+    @Published private(set) var httpsDelays: [String: Int] = [:]
     @Published private(set) var traffic: TunnelTraffic?
     @Published private(set) var rates: [TrafficRate] = []
     @Published var error: String?
@@ -353,20 +354,46 @@ final class ClientModel: ObservableObject {
             guard let port = NWEndpoint.Port(rawValue: UInt16(exactly: server.port) ?? 0), server.port != 0 else {
                 throw VPNError("Некорректный порт сервера.")
             }
-            let started = Date()
             let connection = NWConnection(host: NWEndpoint.Host(server.host), port: port, using: .tcp)
+            let started = DispatchTime.now()
             connection.start(queue: .global(qos: .utility))
             defer { connection.cancel() }
             for _ in 0..<240 {
                 switch connection.state {
                 case .ready:
-                    delays[server.id] = Int(Date().timeIntervalSince(started) * 1000)
+                    delays[server.id] = Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000)
                     return
                 case .failed, .cancelled: throw VPNError("Не удалось установить TCP-соединение.")
                 default: try await Task.sleep(nanoseconds: 25_000_000)
                 }
             }
             throw VPNError("Сервер не ответил на TCP-подключение.")
+        }
+    }
+
+    func testHTTPS(_ servers: [ServerEntry]) async {
+        await operation {
+            guard !servers.isEmpty else { return }
+            let fragment = try engine.argument(data.fragment)
+            var failures = 0
+            for start in stride(from: 0, to: servers.count, by: 5) {
+                let batch = servers[start..<min(start + 5, servers.count)]
+                var configs: [String] = []
+                for server in batch {
+                    let config: String = try await engine.call("probeConfig", [server.link, fragment])
+                    configs.append(config)
+                    httpsDelays.removeValue(forKey: server.id)
+                }
+                let prepared = configs
+                let results = try await Task.detached(priority: .utility) { try HTTPSProbe.run(prepared) }.value
+                guard results.count == batch.count else { throw VPNError("Не удалось получить результаты проверки HTTPS.") }
+                for (server, result) in zip(batch, results) {
+                    if result.success { httpsDelays[server.id] = result.delay }
+                    else { failures += 1 }
+                }
+            }
+            log("HTTPS · успешно: \(servers.count - failures), ошибок: \(failures)")
+            if failures > 0 { notice = "Проверка HTTPS: \(servers.count - failures) из \(servers.count) серверов ответили." }
         }
     }
 

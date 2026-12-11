@@ -23,6 +23,9 @@ targets:
     dependencies:
       - target: PacketTunnel
         embed: true
+      - framework: .build/LibXray.xcframework
+        embed: false
+      - sdk: libresolv.tbd
     info:
       path: .build/App-Info.plist
       properties:

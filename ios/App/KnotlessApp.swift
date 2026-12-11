@@ -22,8 +22,8 @@ struct ClientView: View {
         }
         guard sortByDelay else { return filtered }
         return filtered.enumerated().sorted {
-            let lhs = model.delays[$0.element.id] ?? Int.max
-            let rhs = model.delays[$1.element.id] ?? Int.max
+            let lhs = model.httpsDelays[$0.element.id] ?? Int.max
+            let rhs = model.httpsDelays[$1.element.id] ?? Int.max
             return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
         }.map { $0.element }
     }
@@ -114,8 +114,10 @@ struct ClientView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 4)
-                            if let delay = model.delays[server.id] {
-                                Text("\(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            if let delay = model.httpsDelays[server.id] {
+                                Text("HTTPS \(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            } else if let delay = model.delays[server.id] {
+                                Text("TCP \(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }
                             if model.data.selectedServer == server.id {
                                 Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
@@ -164,7 +166,10 @@ struct ClientView: View {
                     Button { sheet = .subscription(Subscription()) } label: {
                         Label("Подписка", systemImage: "arrow.clockwise")
                     }
-                    Toggle("Сортировать по TCP-задержке", isOn: $sortByDelay)
+                    Button { Task { await model.testHTTPS(servers) } } label: {
+                        Label("Проверить HTTPS у серверов", systemImage: "timer")
+                    }.disabled(servers.isEmpty || model.busy)
+                    Toggle("Сортировать по HTTPS-задержке", isOn: $sortByDelay)
                 } label: { Label("Добавить или сортировать", systemImage: "plus") }
                 .disabled(!model.ready)
             }
@@ -189,6 +194,8 @@ struct ClientView: View {
         Button { sheet = .share(server) } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }
         Button { Task { await model.testTCP(server) } } label: { Label("Проверить TCP", systemImage: "timer") }
             .disabled(!model.idle || model.busy)
+        Button { Task { await model.testHTTPS([server]) } } label: { Label("Проверить HTTPS", systemImage: "network") }
+            .disabled(model.busy)
         if server.subscriptionID == nil {
             Button { sheet = .server(server) } label: { Label("Изменить", systemImage: "pencil") }
             Button(role: .destructive) { sheet = .deleteServer(server) } label: { Label("Удалить", systemImage: "trash") }
@@ -281,9 +288,11 @@ struct ClientView: View {
                 Task { await model.importLinks(input) }
             }
         case .server(let server):
-            ServerDetailsView(server: server, delay: model.delays[server.id], canTest: model.idle,
+            ServerDetailsView(server: server, delay: model.delays[server.id], httpsDelay: model.httpsDelays[server.id],
+                              canTest: model.idle, busy: model.busy,
                               onSave: { name in perform { await model.renameServer(server, name: name) } },
-                              onTest: { perform { await model.testTCP(server) } },
+                              onTest: { Task { await model.testTCP(server) } },
+                              onHTTPS: { Task { await model.testHTTPS([server]) } },
                               onDelete: { sheet = .deleteServer(server) })
         case .share(let server):
             ShareServerView(server: server)

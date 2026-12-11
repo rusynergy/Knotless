@@ -142,9 +142,12 @@ struct ServerDetailsView: View {
     @Environment(\.dismiss) private var dismiss
     let server: ServerEntry
     let delay: Int?
+    let httpsDelay: Int?
     let canTest: Bool
+    let busy: Bool
     let onSave: (String) -> Void
     let onTest: () -> Void
+    let onHTTPS: () -> Void
     let onDelete: () -> Void
     @State private var name = ""
 
@@ -157,10 +160,12 @@ struct ServerDetailsView: View {
                     LabeledContent("Транспорт", value: server.transport.uppercased())
                     LabeledContent("Защита", value: server.security.uppercased())
                     if let delay { LabeledContent("TCP", value: "\(delay) мс") }
+                    if let httpsDelay { LabeledContent("HTTPS", value: "\(httpsDelay) мс") }
                 }
                 Section {
                     NavigationLink("QR-код и ссылка") { ShareServerView(server: server) }
-                    Button("Проверить TCP", action: onTest).disabled(!canTest)
+                    Button("Проверить TCP", action: onTest).disabled(!canTest || busy)
+                    Button("Проверить HTTPS", action: onHTTPS).disabled(busy)
                     if server.subscriptionID == nil { Button("Удалить сервер", role: .destructive, action: onDelete) }
                 }
             }

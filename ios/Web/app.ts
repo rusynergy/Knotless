@@ -1,4 +1,4 @@
-import { DEFAULT_RULES, compileRouting, parseVless } from '../../src/domain';
+import { DEFAULT_RULES, buildConfig, compileRouting, parseVless } from '../../src/domain';
 import { fragmentMask } from '../../src/fragment-config';
 import { happProfile } from '../../src/routing-profiles';
 import { makeProfile } from './config';
@@ -24,6 +24,8 @@ Object.assign(globalThis, {
       if (!links.length) throw new Error('Не найдено ни одной поддерживаемой ссылки VLESS.');
       return { links, skipped };
     },
+    probeConfig: (link: string, fragment: Parameters<typeof fragmentMask>[0]) =>
+      JSON.stringify(buildConfig(parseVless(link), '', true, fragment)),
     happProfile,
     makeProfile
   }
