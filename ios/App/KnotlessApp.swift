@@ -1,123 +1,328 @@
+import Charts
 import NetworkExtension
 import SwiftUI
-import WebKit
 
 @main
 struct KnotlessApp: App {
     var body: some Scene {
-        WindowGroup {
-            AppWebView()
-        }
+        WindowGroup { ClientView() }
     }
 }
 
-struct AppWebView: UIViewRepresentable {
-    func makeCoordinator() -> VPNController { VPNController() }
+struct ClientView: View {
+    @StateObject private var model = ClientModel()
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var search = ""
+    @State private var sortByDelay = false
+    @State private var sheet: ClientSheet?
 
-    func makeUIView(context: Context) -> WKWebView {
-        let config = WKWebViewConfiguration()
-        config.websiteDataStore = .nonPersistent()
-        config.userContentController.addScriptMessageHandler(context.coordinator, contentWorld: .page, name: "vpn")
-        let view = WKWebView(frame: .zero, configuration: config)
-        view.navigationDelegate = context.coordinator
-        context.coordinator.page = Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "Web")
-        if let page = context.coordinator.page {
-            view.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+    private var servers: [ServerEntry] {
+        let filtered = model.data.servers.filter {
+            search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.endpoint.localizedCaseInsensitiveContains(search)
         }
-        return view
+        guard sortByDelay else { return filtered }
+        return filtered.enumerated().sorted {
+            let lhs = model.delays[$0.element.id] ?? Int.max
+            let rhs = model.delays[$1.element.id] ?? Int.max
+            return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
+        }.map { $0.element }
     }
 
-    func updateUIView(_ uiView: WKWebView, context: Context) {}
+    var body: some View {
+        TabView {
+            NavigationStack { serverPage }
+                .tabItem { Label("Сервера", systemImage: "server.rack") }
+            NavigationStack { routingPage }
+                .tabItem { Label("Маршрутизация", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+            NavigationStack { settingsPage }
+                .tabItem { Label("Настройки", systemImage: "gearshape") }
+        }
+        .preferredColorScheme(model.data.theme == "dark" ? .dark : model.data.theme == "light" ? .light : nil)
+        .sheet(item: $sheet, content: sheetContent)
+        .alert("Knotless", isPresented: Binding(
+            get: { model.error != nil || model.notice != nil },
+            set: { if !$0 { model.error = nil; model.notice = nil } }
+        )) {
+            if !model.ready { Button("Повторить") { Task { await model.load() } } }
+            Button("OK", role: .cancel) {}
+        } message: { Text(model.error ?? model.notice ?? "") }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.watchSubscriptions() }
+        }
+        .task { await model.observeStatus() }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await model.watchTraffic() }
+        }
+    }
 
-    static func dismantleUIView(_ uiView: WKWebView, coordinator: VPNController) {
-        uiView.configuration.userContentController.removeScriptMessageHandler(forName: "vpn", contentWorld: .page)
+    private var serverPage: some View {
+        List {
+            Section {
+                HStack(spacing: 12) {
+                    Image(systemName: model.connected ? "shield.lefthalf.filled" : "shield")
+                        .foregroundStyle(model.connected ? Color.green : Color.secondary)
+                        .font(.title2)
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(connectionStatus).font(.headline)
+                        if let server = model.selectedServer {
+                            Text(server.name).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if model.busy { ProgressView() }
+                }
+                Button(model.idle ? "Подключить" : "Отключить") { Task { await model.toggleVPN() } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(model.busy || !model.ready || (model.idle && model.selectedServer == nil))
+                    .frame(maxWidth: .infinity, alignment: .center)
+            }
+            if let traffic = model.traffic {
+                Section("Трафик VPN") {
+                    if let rate = model.rates.last {
+                        HStack {
+                            Label(formatBytes(Int(rate.down)) + "/с", systemImage: "arrow.down")
+                            Spacer()
+                            Label(formatBytes(Int(rate.up)) + "/с", systemImage: "arrow.up")
+                        }.font(.subheadline.monospacedDigit())
+                    }
+                    if model.rates.count > 1 {
+                        Chart(model.rates, id: \.time) { point in
+                            LineMark(x: .value("Время", point.time), y: .value("Байт/с", point.down))
+                                .foregroundStyle(by: .value("Направление", "Входящий"))
+                            LineMark(x: .value("Время", point.time), y: .value("Байт/с", point.up))
+                                .foregroundStyle(by: .value("Направление", "Исходящий"))
+                        }.frame(height: 110).chartXAxis(.hidden)
+                    }
+                    LabeledContent("Получено", value: formatBytes(traffic.downloaded))
+                    LabeledContent("Отправлено", value: formatBytes(traffic.uploaded))
+                }
+            }
+            Section("Серверы") {
+                if servers.isEmpty {
+                    if model.data.servers.isEmpty {
+                        Button { sheet = .links } label: { Label("Добавить VLESS-сервер", systemImage: "plus") }
+                            .disabled(!model.ready)
+                    } else { Text("Серверы не найдены").foregroundStyle(.secondary) }
+                }
+                ForEach(servers) { server in
+                    Button { Task { await model.selectServer(server) } } label: {
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(server.name).foregroundStyle(.primary)
+                                Text("\(server.endpoint) · \(server.transport.uppercased()) · \(server.security.uppercased())")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            if let delay = model.delays[server.id] {
+                                Text("\(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            if model.data.selectedServer == server.id {
+                                Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
+                                    .accessibilityLabel("Выбран")
+                            }
+                        }
+                    }
+                    .disabled(model.busy)
+                    .contextMenu { serverActions(server) }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                        Button { sheet = .server(server) } label: { Label("Действия", systemImage: "ellipsis") }
+                    }
+                }
+            }
+            Section("Подписки") {
+                ForEach(model.data.subscriptions) { sub in
+                    Button {
+                        sheet = .subscription(sub)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(sub.name).foregroundStyle(.primary)
+                            if let error = sub.error {
+                                Text(error).font(.caption).foregroundStyle(.secondary)
+                            } else if let date = sub.updated {
+                                Text(date.formatted(date: .abbreviated, time: .shortened))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .contextMenu {
+                        Button { Task { await model.updateSubscription(sub) } } label: {
+                            Label("Обновить", systemImage: "arrow.clockwise")
+                        }.disabled(model.busy)
+                    }
+                }
+                Button { sheet = .subscription(Subscription()) } label: { Label("Добавить подписку", systemImage: "plus") }
+                    .disabled(!model.ready)
+            }
+        }
+        .navigationTitle("Сервера")
+        .searchable(text: $search, prompt: "Имя или адрес сервера")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Menu {
+                    Button { sheet = .links } label: { Label("Импорт VLESS", systemImage: "link") }
+                    Button { sheet = .subscription(Subscription()) } label: {
+                        Label("Подписка", systemImage: "arrow.clockwise")
+                    }
+                    Toggle("Сортировать по TCP-задержке", isOn: $sortByDelay)
+                } label: { Label("Добавить или сортировать", systemImage: "plus") }
+                .disabled(!model.ready)
+            }
+        }
+    }
+
+    private func formatBytes(_ value: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .binary)
+    }
+
+    private var connectionStatus: String {
+        switch model.status {
+        case .connected: return "VPN подключён"
+        case .connecting: return "Подключение…"
+        case .reasserting: return "Восстановление соединения…"
+        case .disconnecting: return "Отключение…"
+        default: return "VPN отключён"
+        }
+    }
+
+    @ViewBuilder private func serverActions(_ server: ServerEntry) -> some View {
+        Button { sheet = .share(server) } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }
+        Button { Task { await model.testTCP(server) } } label: { Label("Проверить TCP", systemImage: "timer") }
+            .disabled(!model.idle || model.busy)
+        if server.subscriptionID == nil {
+            Button { sheet = .server(server) } label: { Label("Изменить", systemImage: "pencil") }
+            Button(role: .destructive) { sheet = .deleteServer(server) } label: { Label("Удалить", systemImage: "trash") }
+        }
+    }
+
+    private var routingPage: some View {
+        List {
+            Section {
+                routeRow("По умолчанию", id: nil)
+                ForEach(model.data.routes) { route in
+                    routeRow(route.name, id: route.id)
+                        .contextMenu {
+                            Button { sheet = .route(route) } label: { Label("Открыть правила", systemImage: "doc.text") }
+                            if !route.id.hasPrefix("subscription:") {
+                                Button(role: .destructive) { sheet = .deleteRoute(route) } label: { Label("Удалить", systemImage: "trash") }
+                            }
+                        }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button { sheet = .route(route) } label: { Label("Правила", systemImage: "doc.text") }
+                        }
+                }
+            } header: {
+                Text("Профиль RoutingA")
+            } footer: {
+                Text("Правила проверяются сверху вниз. Действия: через VPN (proxy), напрямую (direct) или блокировать (block).")
+            }
+        }
+        .navigationTitle("Маршрутизация")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button { sheet = .route(RouteProfile(name: "", source: model.defaultRules)) } label: {
+                    Label("Добавить профиль", systemImage: "plus")
+                }.disabled(!model.ready || model.busy)
+            }
+        }
+    }
+
+    private func routeRow(_ name: String, id: String?) -> some View {
+        Button { Task { await model.selectRoute(id) } } label: {
+            HStack {
+                Text(name).foregroundStyle(.primary)
+                Spacer()
+                if model.data.selectedRoute == id {
+                    Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("Выбран")
+                }
+            }
+        }.disabled(!model.ready || model.busy)
+    }
+
+    private var settingsPage: some View {
+        Form {
+            Section("VPN") {
+                NavigationLink("DNS и фрагментация TCP") {
+                    NetworkOptionsView(model: model, dns: model.data.dns, fragment: model.data.fragment)
+                }.disabled(!model.ready)
+                Button("Проверить системный HTTPS") { Task { await model.checkConnection() } }
+                    .disabled(!model.connected || model.busy)
+                NavigationLink("Журнал сеанса") {
+                    List {
+                        if model.diagnostics.isEmpty { Text("Событий пока нет").foregroundStyle(.secondary) }
+                        ForEach(model.diagnostics.indices, id: \.self) { i in
+                            Text(model.diagnostics[i]).font(.footnote.monospaced()).textSelection(.enabled)
+                        }
+                    }.navigationTitle("Журнал")
+                }
+            }
+            Section("Приложение") {
+                Picker("Оформление", selection: Binding(
+                    get: { model.data.theme },
+                    set: { theme in Task { await model.selectTheme(theme) } }
+                )) {
+                    Text("Системное").tag("system")
+                    Text("Светлое").tag("light")
+                    Text("Тёмное").tag("dark")
+                }.disabled(!model.ready || model.busy)
+                LabeledContent("Ядро Xray", value: "26.11.9")
+                if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                    LabeledContent("Версия", value: version)
+                }
+            }
+        }.navigationTitle("Настройки")
+    }
+
+    @ViewBuilder private func sheetContent(_ item: ClientSheet) -> some View {
+        switch item {
+        case .links:
+            ImportLinksView { input in
+                sheet = nil
+                Task { await model.importLinks(input) }
+            }
+        case .server(let server):
+            ServerDetailsView(server: server, delay: model.delays[server.id], canTest: model.idle,
+                              onSave: { name in perform { await model.renameServer(server, name: name) } },
+                              onTest: { perform { await model.testTCP(server) } },
+                              onDelete: { sheet = .deleteServer(server) })
+        case .share(let server):
+            ShareServerView(server: server)
+        case .subscription(let sub):
+            SubscriptionView(value: sub, save: { value in perform { await model.updateSubscription(value) } },
+                             remove: { sheet = .deleteSubscription(sub) })
+        case .route(let route):
+            RouteEditorView(route: route, load: model.routeText,
+                            save: { value in perform { await model.saveRoute(value) } })
+        case .deleteServer(let server):
+            DeleteSheet(name: server.name, remove: { perform { await model.deleteServer(server) } })
+        case .deleteRoute(let route):
+            DeleteSheet(name: route.name, remove: { perform { await model.deleteRoute(route) } })
+        case .deleteSubscription(let sub):
+            DeleteSheet(name: sub.name, detail: "Серверы и правила этой подписки будут удалены.",
+                        remove: { perform { await model.deleteSubscription(sub) } })
+        }
+    }
+
+    private func perform(_ operation: @escaping @MainActor () async -> Void) {
+        sheet = nil
+        Task { await operation() }
     }
 }
 
-@MainActor
-final class VPNController: NSObject, WKNavigationDelegate, WKScriptMessageHandlerWithReply {
-    var page: URL?
-    private var manager: NETunnelProviderManager?
-    private var changing = false
-    private var tunnelBundleID: String { (Bundle.main.bundleIdentifier ?? "") + ".tunnel" }
+private enum ClientSheet: Identifiable {
+    case links, server(ServerEntry), share(ServerEntry), subscription(Subscription), route(RouteProfile)
+    case deleteServer(ServerEntry), deleteRoute(RouteProfile), deleteSubscription(Subscription)
 
-    func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
-                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(navigationAction.request.url == page ? .allow : .cancel)
-    }
-
-    func userContentController(_ userContentController: WKUserContentController,
-                               didReceive message: WKScriptMessage,
-                               replyHandler: @escaping (Any?, String?) -> Void) {
-        guard message.frameInfo.isMainFrame, message.frameInfo.request.url == page,
-              let body = message.body as? [String: Any], let action = body["action"] as? String else {
-            replyHandler(nil, "Запрос VPN отклонён.")
-            return
+    var id: String {
+        switch self {
+        case .links: return "links"
+        case .server(let server): return "server:" + server.id
+        case .share(let server): return "share:" + server.id
+        case .subscription(let sub): return "sub:" + sub.id.uuidString
+        case .route(let route): return "route:" + route.id
+        case .deleteServer(let server): return "delete-server:" + server.id
+        case .deleteRoute(let route): return "delete-route:" + route.id
+        case .deleteSubscription(let sub): return "delete-sub:" + sub.id.uuidString
         }
-        Task {
-            do { replyHandler(try await handle(action, body: body), nil) }
-            catch { replyHandler(nil, error.localizedDescription) }
-        }
-    }
-
-    private func handle(_ action: String, body: [String: Any]) async throws -> Any {
-        switch action {
-        case "load":
-            manager = try await findManager()
-            let profile = try Profile.load()
-            return ["status": status, "link": profile?.link ?? "", "rules": profile.map { $0.rules as Any } ?? NSNull()]
-        case "status":
-            return status
-        case "stop":
-            guard !changing else { throw VPNError("Подождите завершения настройки VPN.") }
-            manager?.connection.stopVPNTunnel()
-            return "disconnecting"
-        case "connect":
-            try await connect(body)
-            return "connecting"
-        default:
-            throw VPNError("Неизвестная команда VPN.")
-        }
-    }
-
-    private var status: String {
-        switch manager?.connection.status {
-        case .connected: return "connected"
-        case .connecting, .reasserting: return "connecting"
-        case .disconnecting: return "disconnecting"
-        default: return "disconnected"
-        }
-    }
-
-    private func findManager() async throws -> NETunnelProviderManager? {
-        try await NETunnelProviderManager.loadAllFromPreferences().first {
-            ($0.protocolConfiguration as? NETunnelProviderProtocol)?.providerBundleIdentifier == tunnelBundleID
-        }
-    }
-
-    private func connect(_ body: [String: Any]) async throws {
-        guard !changing, status == "disconnected" else { throw VPNError("Сначала отключите VPN.") }
-        guard let link = body["link"] as? String, let rules = body["rules"] as? String,
-              let host = body["host"] as? String, let config = body["configuration"] as? String,
-              !host.isEmpty, config.utf8.count <= 512 * 1024 else {
-            throw VPNError("Некорректный профиль VPN.")
-        }
-        changing = true
-        defer { changing = false }
-        let tunnel = try await findManager() ?? NETunnelProviderManager()
-        guard tunnel.connection.status == .disconnected || tunnel.connection.status == .invalid else {
-            throw VPNError("Сначала отключите VPN.")
-        }
-        let proto = NETunnelProviderProtocol()
-        proto.providerBundleIdentifier = tunnelBundleID
-        proto.serverAddress = host
-        tunnel.protocolConfiguration = proto
-        tunnel.localizedDescription = "Knotless"
-        tunnel.isEnabled = true
-        try await tunnel.saveToPreferences()
-        try await tunnel.loadFromPreferences()
-        try Profile(link: link, rules: rules, host: host, configuration: config).save()
-        manager = tunnel
-        try tunnel.connection.startVPNTunnel()
     }
 }

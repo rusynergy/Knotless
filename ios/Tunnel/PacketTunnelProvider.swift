@@ -56,6 +56,16 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
     }
 
+    override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
+        queue.async {
+            guard messageData == Data("traffic".utf8), let bridge = self.bridge else {
+                completionHandler?(nil)
+                return
+            }
+            completionHandler?(try? JSONEncoder().encode(TunnelTraffic(downloaded: bridge.downloaded, uploaded: bridge.uploaded)))
+        }
+    }
+
     private func finishStart(_ error: Error?) {
         let completion = pendingStart
         pendingStart = nil

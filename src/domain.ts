@@ -24,8 +24,11 @@ export function needsLegacyCoreHint(server: Server): boolean {
 }
 export function parseVless(text: string): Server {
   let u: URL;
-  try { u = new URL(text.trim()); } catch { throw new Error('Некорректная ссылка сервера.'); }
-  if (u.protocol !== 'vless:') throw new Error('В этой версии поддерживаются ссылки vless://.');
+  const link = text.trim();
+  if (!/^vless:\/\//i.test(link)) throw new Error('В этой версии поддерживаются ссылки vless://.');
+  // Older Android WebViews treat custom schemes as opaque. HTTPS uses the
+  // same default port and exposes the authority through the standard URL API.
+  try { u = new URL('https://' + link.slice(8)); } catch { throw new Error('Некорректная ссылка сервера.'); }
   const id = decodeURIComponent(u.username);
   if (!uuid.test(id)) throw new Error('В ссылке должен быть корректный UUID VLESS.');
   const host = u.hostname.replace(/^\[|\]$/g, '');
@@ -67,14 +70,17 @@ export function parseVless(text: string): Server {
   return { id: crypto.randomUUID(), name: decodeURIComponent(u.hash.slice(1)) || host, host, port, protocol: 'VLESS', transport, security,
     outbound: { tag: 'proxy', protocol: 'vless', settings: { vnext: [{ address: host, port, users: [{ id, encryption: 'none', ...(p.get('flow') ? { flow: p.get('flow') } : {}) }] }] }, streamSettings: stream } };
 }
-export function compileRouting(source: string): { defaultTag: string; rules: Rule[] } {
+export function compileRouting(source: string): { defaultTag: string; rules: Rule[]; domainStrategy?: string } {
   let defaultTag = 'proxy'; let hasDefault = false;
+  let domainStrategy: string | undefined;
   const rules: Rule[] = [];
   source.split(/\r?\n/).forEach((raw, index) => {
     const line = raw.trim(); if (!line || line.startsWith('#')) return;
     const fail = (message: string): never => { throw new Error(`Строка ${index + 1}: ${message}`); };
     const def = /^default:\s*(proxy|direct|block)$/.exec(line);
     if (def) { if (hasDefault) fail('default указан дважды.'); hasDefault = true; defaultTag = def[1]; return; }
+    const strategy = /^domainStrategy:\s*(AsIs|IPIfNonMatch|IPOnDemand)$/.exec(line);
+    if (strategy) { if (domainStrategy) fail('domainStrategy указан дважды.'); domainStrategy = strategy[1]; return; }
     const match = /^(.+)\s*->\s*(proxy|direct|block)$/.exec(line);
     if (!match) fail('ожидается domain(...), ip(...), port(...) или network(...) -> действие.');
     const [, conditions, target] = match!;
@@ -126,13 +132,13 @@ export function compileRouting(source: string): { defaultTag: string; rules: Rul
     }
     rules.push(rule);
   });
-  return { defaultTag, rules };
+  return { defaultTag, rules, ...(domainStrategy ? { domainStrategy } : {}) };
 }
 export function buildConfig(server: Server, source: string, probe = false, fragment?: FragmentSettings): Record<string, unknown> {
-  const route = probe ? { defaultTag: 'proxy', rules: [] } : compileRouting(source);
+  const route = probe ? { defaultTag: 'proxy', rules: [], domainStrategy: 'AsIs' } : compileRouting(source);
   const proxy = fragment?.enabled ? { ...server.outbound, streamSettings: { ...(server.outbound.streamSettings as object), finalmask: fragmentMask(fragment) } } : server.outbound;
   const outbounds = [proxy, { tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' }];
   outbounds.sort((a, b) => Number(b.tag === route.defaultTag) - Number(a.tag === route.defaultTag));
   return { log: { loglevel: 'warning' }, inbounds: [], outbounds: probe ? [proxy] : outbounds,
-    routing: { domainStrategy: 'AsIs', rules: route.rules } };
+    routing: { domainStrategy: route.domainStrategy || 'AsIs', rules: route.rules } };
 }

@@ -1,6 +1,11 @@
 import Foundation
 import Security
 
+struct TunnelTraffic: Codable {
+    let downloaded: Int
+    let uploaded: Int
+}
+
 struct Profile: Codable {
     let link: String
     let rules: String
@@ -11,19 +16,27 @@ struct Profile: Codable {
     static let mtu = 1500
 
     static func load() throws -> Profile? {
-        var query = try keychainQuery()
+        try read(Profile.self, account: "active-profile")
+    }
+
+    static func read<Value: Decodable>(_ type: Value.Type, account: String) throws -> Value? {
+        var query = try keychainQuery(account: account)
         query[kSecReturnData as String] = true
         var item: CFTypeRef?
         let status = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         try check(status)
         guard let data = item as? Data else { throw VPNError("Не удалось прочитать профиль VPN.") }
-        return try JSONDecoder().decode(Profile.self, from: data)
+        return try JSONDecoder().decode(type, from: data)
     }
 
     func save() throws {
-        var query = try Self.keychainQuery()
-        let data = try JSONEncoder().encode(self)
+        try Self.write(self, account: "active-profile")
+    }
+
+    static func write<Value: Encodable>(_ value: Value, account: String) throws {
+        var query = try keychainQuery(account: account)
+        let data = try JSONEncoder().encode(value)
         let attributes = [kSecValueData as String: data]
         let status = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
         if status == errSecItemNotFound {
@@ -35,7 +48,7 @@ struct Profile: Codable {
         }
     }
 
-    private static func keychainQuery() throws -> [String: Any] {
+    private static func keychainQuery(account: String) throws -> [String: Any] {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "KnotlessKeychainGroup") as? String,
               !group.isEmpty, !group.contains("$(") else {
             throw VPNError("Не настроена подпись хранилища VPN.")
@@ -44,7 +57,7 @@ struct Profile: Codable {
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrAccessGroup as String: group,
             kSecAttrService as String: "Knotless VPN",
-            kSecAttrAccount as String: "active-profile"
+            kSecAttrAccount as String: account
         ]
     }
 

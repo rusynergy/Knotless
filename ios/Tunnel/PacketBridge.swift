@@ -12,6 +12,8 @@ final class PacketBridge {
     private var reader: DispatchSourceRead?
     private var stopped = false
     private var receiveBuffer = [UInt8](repeating: 0, count: 65536 + 4)
+    private(set) var uploaded = 0
+    private(set) var downloaded = 0
 
     init(flow: NEPacketTunnelFlow, queue: DispatchQueue) throws {
         var fds: [Int32] = [-1, -1]
@@ -59,6 +61,7 @@ final class PacketBridge {
                     let count = datagram.withUnsafeBytes {
                         send(self.localFD, $0.baseAddress, $0.count, 0)
                     }
+                    if count == datagram.count { self.uploaded += packet.count }
                     // A saturated Unix datagram queue behaves like a congested link.
                     if count < 0 && errno != EAGAIN && errno != ENOBUFS && errno != EINTR {
                         onFailure()
@@ -88,6 +91,8 @@ final class PacketBridge {
             packets.append(Data(receiveBuffer[4..<count]))
             protocols.append(NSNumber(value: family))
         }
-        if !packets.isEmpty { _ = flow.writePackets(packets, withProtocols: protocols) }
+        if !packets.isEmpty, flow.writePackets(packets, withProtocols: protocols) {
+            downloaded += packets.reduce(0) { $0 + $1.count }
+        }
     }
 }
