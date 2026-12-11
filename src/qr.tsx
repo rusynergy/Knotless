@@ -6,7 +6,7 @@ import { parseVless, type Server } from './domain';
 import { serverLink } from './sharing';
 import { translator, type Language, type MessageKey } from './i18n';
 
-export function QrScanner({ language, onScan, onStop }: { language: Language; onScan: (text: string) => void; onStop: () => void }) {
+export function QrScanner({ language, onScan, onStop, facingMode = 'user' }: { language: Language; onScan: (text: string) => void; onStop: () => void; facingMode?: 'user'|'environment' }) {
   const t = translator(language);
   const video = useRef<HTMLVideoElement>(null);
   const callbacks = useRef({ onScan, onStop }); callbacks.current = { onScan, onStop };
@@ -25,7 +25,7 @@ export function QrScanner({ language, onScan, onStop }: { language: Language; on
     const start = async () => {
       try {
         if (!navigator.mediaDevices?.getUserMedia) { setError('cameraUnavailable'); return; }
-        const acquired = await navigator.mediaDevices.getUserMedia({ audio: false, video: device ? { deviceId: { exact: device } } : { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+        const acquired = await navigator.mediaDevices.getUserMedia({ audio: false, video: device ? { deviceId: { exact: device } } : { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } } });
         if (cancelled || document.hidden) { acquired.getTracks().forEach(track => track.stop()); return; }
         stream = acquired;
         stream.getVideoTracks().forEach(track => { track.onended = () => { if (!cancelled) { stop(); setReady(false); setError('cameraBusy'); } }; });
@@ -61,8 +61,8 @@ export function QrScanner({ language, onScan, onStop }: { language: Language; on
     };
     void start();
     return () => { cancelled = true; stop(); document.removeEventListener('visibilitychange', hidden); };
-  }, [device, attempt]);
-  return <div className="qr-scanner"><video ref={video} muted playsInline autoPlay aria-label={t('cameraPreview')}/><p className="modal-hint">{t(ready ? 'scanHint' : 'cameraStarting')}</p>{cameras.length > 1 && <select aria-label={t('camera')} value={device} onChange={e => setDevice(e.target.value)}><option value="">{t('cameraDefault')}</option>{cameras.map((c, i) => <option key={c.deviceId} value={c.deviceId}>{c.label || `${t('camera')} ${i + 1}`}</option>)}</select>}{error && <p className="validation invalid" role="alert">{t(error)}</p>}<div className="qr-controls">{error && !ready && <button className="secondary" onClick={() => setAttempt(v => v + 1)}><RefreshCw size={15}/>{t('retryCamera')}</button>}<button className="secondary" onClick={onStop}><Camera size={15}/>{t('stopCamera')}</button></div></div>;
+  }, [device, attempt, facingMode]);
+  return <div className="qr-scanner"><video ref={video} muted playsInline autoPlay aria-label={t('cameraPreview')}/><p className="modal-hint">{t(ready ? 'scanHint' : 'cameraStarting')}</p>{cameras.length > 1 && <select aria-label={t('camera')} value={device} onChange={e => setDevice(e.target.value)}><option value="">{t('cameraDefault')}</option>{cameras.map((c, i) => <option key={c.deviceId} value={c.deviceId}>{c.label || `${t('camera')} ${i + 1}`}</option>)}</select>}{error && <p className="validation invalid" role="alert">{t(error)}</p>}<div className="qr-controls">{error && !ready && <button type="button" className="secondary" onClick={() => setAttempt(v => v + 1)}><RefreshCw size={15}/>{t('retryCamera')}</button>}<button type="button" className="secondary" onClick={onStop}><Camera size={15}/>{t('stopCamera')}</button></div></div>;
 }
 
 export function ShareServer({ server, language }: { server: Server; language: Language }) {

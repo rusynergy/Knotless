@@ -1,5 +1,5 @@
 import { parseVless, type Server } from './domain';
-export type Subscription = {id:string;name:string;url:string;sendHwid:boolean;autoUpdate:boolean;intervalHours:number;content:string;updatedAt:number;attemptedAt:number;error:string|null};
+export type Subscription = {id:string;name:string;url:string;sendHwid:boolean;autoUpdate:boolean;intervalHours:number;content:string;updatedAt:number;attemptedAt:number;error:string|null;routingHeader?:string|null};
 export async function subscriptionServers(sub:Subscription):Promise<{servers:Server[];skipped:number}> {
   const servers:Server[]=[];let skipped=0;const ids=new Set<string>();
   for(const line of sub.content.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)){

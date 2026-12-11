@@ -7,6 +7,7 @@ use std::{collections::HashSet,time::{SystemTime,UNIX_EPOCH}};
 pub struct Subscription {
     pub id:String,pub name:String,pub url:String,pub send_hwid:bool,pub auto_update:bool,pub interval_hours:u32,
     #[serde(default)] pub content:String,#[serde(default)]pub updated_at:u64,#[serde(default)]pub attempted_at:u64,#[serde(default)]pub error:Option<String>,
+    #[serde(default)] pub routing_header:Option<String>,
 }
 #[derive(Default)] pub struct Store {pub items:Vec<Subscription>,busy:HashSet<String>}
 fn now()->u64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()}
@@ -70,7 +71,7 @@ fn supported_link(text:&str)->bool{
     }
     if ["tcp","raw"].contains(&transport.as_str())&&get("headerType","none")!="none"{return false;}true
 }
-async fn fetch(sub:&Subscription)->Result<String>{
+async fn fetch(sub:&Subscription)->Result<(String,Option<String>)>{
     let url=validate_url(&sub.url)?;
     // Do not send a device identifier or secret subscription token across redirects.
     let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(25)).user_agent("Knotless/0.3.0").build().map_err(err)?;
@@ -80,14 +81,16 @@ async fn fetch(sub:&Subscription)->Result<String>{
     if response.headers().get("x-hwid-not-supported").is_some(){return Err("SUB_HWID_REQUIRED".into());}
     if response.status().is_redirection(){return Err("SUB_REDIRECT".into());}
     if !response.status().is_success(){return Err(format!("SUB_HTTP:{}",response.status().as_u16()));}
+    let routing_header=response.headers().get("routing").and_then(|value|value.to_str().ok())
+        .filter(|value|value.len()<=256*1024).map(str::to_owned);
     let mut bytes=Vec::new();while let Some(chunk)=response.chunk().await.map_err(|_|"SUB_NETWORK")?{if bytes.len()+chunk.len()>4*1024*1024{return Err("SUB_TOO_LARGE".into());}bytes.extend_from_slice(&chunk);}
-    decode_content(&String::from_utf8(bytes).map_err(|_|"SUB_FORMAT")?)
+    Ok((decode_content(&String::from_utf8(bytes).map_err(|_|"SUB_FORMAT")?)?,routing_header))
 }
 #[tauri::command] pub fn list_subscriptions(state:State<AppState>)->Result<Vec<Subscription>>{Ok(state.subscriptions.lock().map_err(err)?.items.clone())}
 #[tauri::command] pub async fn add_subscription(name:String,url:String,send_hwid:bool,auto_update:bool,interval_hours:u32,app:tauri::AppHandle)->Result<Subscription>{
     validate_url(&url)?;if name.trim().is_empty()||name.len()>120||!(1..=168).contains(&interval_hours){return Err("SUB_SETTINGS".into());}
-    let mut item=Subscription{id:uuid::Uuid::new_v4().to_string(),name:name.trim().into(),url,send_hwid,auto_update,interval_hours,content:String::new(),updated_at:0,attempted_at:0,error:None};
-    item.content=fetch(&item).await?;item.updated_at=now();item.attempted_at=now();
+    let mut item=Subscription{id:uuid::Uuid::new_v4().to_string(),name:name.trim().into(),url,send_hwid,auto_update,interval_hours,content:String::new(),updated_at:0,attempted_at:0,error:None,routing_header:None};
+    (item.content,item.routing_header)=fetch(&item).await?;item.updated_at=now();item.attempted_at=now();
     let state=app.state::<AppState>();let mut store=state.subscriptions.lock().map_err(err)?;
     if store.items.iter().any(|s|s.url==item.url){return Err("SUB_DUPLICATE".into());}
     let old=store.items.clone();store.items.push(item.clone());if let Err(e)=save(&state.root,&store){store.items=old;return Err(e);}
@@ -108,7 +111,7 @@ async fn fetch(sub:&Subscription)->Result<String>{
     let item={let mut store=state.subscriptions.lock().map_err(err)?;if store.busy.contains(&id){return Err("SUB_BUSY".into());}let item=store.items.iter().find(|s|s.id==id).cloned().ok_or("SUB_NOT_FOUND")?;store.busy.insert(id.clone());item};
     let result=fetch(&item).await;
     let mut store=state.subscriptions.lock().map_err(err)?;store.busy.remove(&id);let old=store.items.clone();
-    if let Some(item)=store.items.iter_mut().find(|s|s.id==id){item.attempted_at=now();match &result{Ok(content)=>{item.content=content.clone();item.updated_at=now();item.error=None;},Err(e)=>item.error=Some(e.clone())}}
+    if let Some(item)=store.items.iter_mut().find(|s|s.id==id){item.attempted_at=now();match &result{Ok((content,routing))=>{item.content=content.clone();item.routing_header=routing.clone();item.updated_at=now();item.error=None;},Err(e)=>item.error=Some(e.clone())}}
     if let Err(e)=save(&state.root,&store){store.items=old;return Err(e);}drop(store);let _=app.emit("subscriptions-changed",());result.map(|_|())
 }
 pub fn start_scheduler(app:tauri::AppHandle){tauri::async_runtime::spawn(async move{loop{
@@ -117,7 +120,7 @@ pub fn start_scheduler(app:tauri::AppHandle){tauri::async_runtime::spawn(async m
     for id in due{let _=refresh_subscription(id,app.clone()).await;}
 }});}
 #[cfg(test)]mod tests{use super::*;
- #[test]fn saves_and_replaces_subscription_store(){let root=std::env::temp_dir().join(format!("knotless-sub-test-{}",uuid::Uuid::new_v4()));fs::create_dir(&root).unwrap();let mut store=Store::default();save(&root,&store).unwrap();store.items.push(Subscription{id:"one".into(),name:"Test".into(),url:"https://example.com/sub".into(),send_hwid:true,auto_update:true,interval_hours:24,content:"test".into(),updated_at:0,attempted_at:0,error:None});save(&root,&store).unwrap();assert_eq!(load(&root).items[0].name,"Test");fs::remove_file(root.join("subscriptions.json")).unwrap();fs::remove_dir(root).unwrap();}
+ #[test]fn saves_and_replaces_subscription_store(){let root=std::env::temp_dir().join(format!("knotless-sub-test-{}",uuid::Uuid::new_v4()));fs::create_dir(&root).unwrap();let mut store=Store::default();save(&root,&store).unwrap();store.items.push(Subscription{id:"one".into(),name:"Test".into(),url:"https://example.com/sub".into(),send_hwid:true,auto_update:true,interval_hours:24,content:"test".into(),updated_at:0,attempted_at:0,error:None,routing_header:None});save(&root,&store).unwrap();assert_eq!(load(&root).items[0].name,"Test");fs::remove_file(root.join("subscriptions.json")).unwrap();fs::remove_dir(root).unwrap();}
  #[test]fn plaintext_and_base64(){let input="vless://11111111-1111-4111-8111-111111111111@example.com:443#One\nvless://22222222-2222-4222-8222-222222222222@example.com:443#Two";assert_eq!(decode_content(input).unwrap(),input);assert_eq!(decode_content(&STANDARD.encode(input)).unwrap(),input);assert_eq!(decode_content(&URL_SAFE_NO_PAD.encode(input)).unwrap(),input);}
  #[test]fn invalid_refresh_cannot_replace_good_content(){for input in ["vless://invalid@example.com:443","vless://11111111-1111-4111-8111-111111111111@example.com?security=reality","vless://11111111-1111-4111-8111-111111111111@example.com?type=unsupported"]{assert_eq!(decode_content(input).unwrap_err(),"SUB_NO_VLESS");}}
  #[test]fn rejects_html_empty_and_unsafe_urls(){assert!(decode_content("<html>login</html>").is_err());assert!(decode_content("").is_err());assert!(validate_url("http://example.com/sub").is_err());assert!(validate_url("https://user:secret@example.com/sub").is_err());assert!(validate_url("https://example.com/sub#token").is_err());}

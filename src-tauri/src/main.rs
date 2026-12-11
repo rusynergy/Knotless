@@ -201,6 +201,53 @@ fn stop_connection(app:&tauri::AppHandle)->Result<()> {let state=app.state::<App
 #[tauri::command]
 async fn disconnect(app:tauri::AppHandle)->Result<()> {run_connection(app,None).await}
 #[tauri::command]
+async fn apply_connection_settings(version:Option<String>, routing:Option<Value>, default_tag:Option<String>, app:tauri::AppHandle)->Result<()> {
+    let state=app.state::<AppState>();
+    if state.busy.swap(true,Ordering::SeqCst){return Err("Операция подключения уже выполняется.".into());}
+    let guard=BusyGuard(&state.busy);
+    tray::refresh(&app);
+    let handle=app.clone();
+    let result=tauri::async_runtime::spawn_blocking(move||{
+        let state=handle.state::<AppState>();
+        let Some(previous)=state.runtime.lock().map_err(err)?.active_profile.clone() else {return Ok(());};
+        let mut next=previous.clone();
+        if let Some(version)=version {next.version=version;}
+        if let Some(routing)=routing {
+            next.config["routing"]=routing;
+            let tag=default_tag.as_deref().ok_or("Missing default route")?;
+            next.config["outbounds"].as_array_mut().ok_or("Missing outbounds")?
+                .sort_by_key(|out|out["tag"].as_str()!=Some(tag));
+        }
+        if next.version==previous.version && next.config==previous.config {return Ok(());}
+        core_path(&state.root,&next.version)?;
+        check_fragment_core(&next.version,&next.config)?;
+        if next.mode=="tun" && !tun::supported(&next.version) {return Err(format!("TUN requires Xray {} or newer",tun::MIN_VERSION));}
+        stop_connection(&handle)?;
+        if let Err(error)=connect_profile(next,&handle) {
+            return match connect_profile(previous,&handle) {
+                Ok(())=>Err(error),
+                Err(rollback)=>Err(format!("{error}\n{rollback}")),
+            };
+        }
+        Ok(())
+    }).await.map_err(err).and_then(|r|r);
+    drop(guard);
+    tray::refresh(&app);
+    result
+}
+
+#[tauri::command]
+async fn fetch_routing_text(url:String)->Result<String> {
+    let url=reqwest::Url::parse(&url).map_err(|_|"ROUTING_URL_ERROR")?;
+    if !matches!(url.scheme(),"http"|"https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("ROUTING_URL_ERROR".into());
+    }
+    let http=reqwest::Client::builder().user_agent("Knotless").timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::limited(5)).build().map_err(|_|"ROUTING_URL_ERROR")?;
+    let bytes=download(&http,url.as_str(),1024*1024).await.map_err(|_|"ROUTING_URL_ERROR")?;
+    String::from_utf8(bytes).map(|s|s.trim_start_matches('\u{feff}').to_owned()).map_err(|_|"ROUTING_URL_ERROR".into())
+}
+#[tauri::command]
 fn set_connection_profile(profile:Option<ConnectionProfile>,app:tauri::AppHandle)->Result<()> { *app.state::<AppState>().profile.lock().map_err(err)?=profile;tray::refresh(&app);Ok(()) }
 #[tauri::command]
 fn set_window_behavior(minimize_to_tray:bool,state:State<AppState>){state.minimize_to_tray.store(minimize_to_tray,Ordering::SeqCst);}
@@ -275,7 +322,7 @@ fn main() {
         let subscriptions=subscriptions::load(&root);
         app.manage(AppState { root, bundled_core, runtime:Mutex::new(Runtime::default()), profile:Mutex::new(None),tray_toggle:Mutex::new(None),tray_open:Mutex::new(None),tray_quit:Mutex::new(None),language:Mutex::new("ru".into()),subscriptions:Mutex::new(subscriptions),telemetry:Mutex::new(monitor::Telemetry::default()),auto_reconnect:AtomicBool::new(true),busy:AtomicBool::new(false),closing:AtomicBool::new(false),minimize_to_tray:AtomicBool::new(true),probes:tokio::sync::Semaphore::new(3), installs:tokio::sync::Mutex::new(()) });
         tray::setup(app)?;#[cfg(windows)] update_shutdown::start(app.handle().clone())?;monitor::start(app.handle().clone());subscriptions::start_scheduler(app.handle().clone()); Ok(())
-    }).invoke_handler(tauri::generate_handler![app_update::check_app_update,app_update::open_app_update,list_cores,list_releases,install_core,connect,disconnect,runtime_status,tcp_probe,https_probe,set_connection_profile,set_window_behavior,restart_as_admin,set_language,set_auto_reconnect,monitor::telemetry,subscriptions::get_hwid,subscriptions::list_subscriptions,subscriptions::add_subscription,subscriptions::configure_subscription,subscriptions::refresh_subscription,subscriptions::remove_subscription])
+    }).invoke_handler(tauri::generate_handler![apply_connection_settings,fetch_routing_text,app_update::check_app_update,app_update::open_app_update,list_cores,list_releases,install_core,connect,disconnect,runtime_status,tcp_probe,https_probe,set_connection_profile,set_window_behavior,restart_as_admin,set_language,set_auto_reconnect,monitor::telemetry,subscriptions::get_hwid,subscriptions::list_subscriptions,subscriptions::add_subscription,subscriptions::configure_subscription,subscriptions::refresh_subscription,subscriptions::remove_subscription])
     .on_window_event(|window,event| {
         let state=window.state::<AppState>();
         if !state.closing.load(Ordering::SeqCst)&&state.minimize_to_tray.load(Ordering::SeqCst){match event {
