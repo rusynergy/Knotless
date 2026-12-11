@@ -10,17 +10,21 @@ on:
         description: Upload a signed build to internal TestFlight
         type: boolean
         default: false
+      ad_hoc:
+        description: Export an encrypted Ad Hoc build for registered devices
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}
+  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}
   cancel-in-progress: false
 
 jobs:
   build:
-    if: inputs.testflight != true
+    if: inputs.testflight != true && inputs.ad_hoc != true
     runs-on: macos-26
     timeout-minutes: 30
     steps:
@@ -39,7 +43,8 @@ jobs:
             CODE_SIGNING_ALLOWED=NO build
 
   testflight:
-    if: github.event_name == 'workflow_dispatch' && inputs.testflight
+    name: ${{ inputs.ad_hoc && 'Ad Hoc' || 'TestFlight' }}
+    if: github.event_name == 'workflow_dispatch' && inputs.testflight != inputs.ad_hoc
     runs-on: macos-26
     timeout-minutes: 35
     environment: ios-testflight
@@ -52,15 +57,25 @@ jobs:
       - run: npm ci
       - run: brew install xcodegen
       - run: bash ios/prepare-apple.sh
-      - name: Sign and upload
+      - name: Sign and distribute
         env:
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
           KNOTLESS_BUNDLE_ID: ${{ vars.KNOTLESS_BUNDLE_ID }}
           APPLE_CERTIFICATE_BASE64: ${{ secrets.APPLE_CERTIFICATE_BASE64 }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_APP_PROFILE_BASE64: ${{ secrets.APPLE_APP_PROFILE_BASE64 }}
-          APPLE_TUNNEL_PROFILE_BASE64: ${{ secrets.APPLE_TUNNEL_PROFILE_BASE64 }}
-          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          APPLE_APP_PROFILE_BASE64: ${{ inputs.ad_hoc && secrets.APPLE_AD_HOC_APP_PROFILE_BASE64 || secrets.APPLE_APP_PROFILE_BASE64 }}
+          APPLE_TUNNEL_PROFILE_BASE64: ${{ inputs.ad_hoc && secrets.APPLE_AD_HOC_TUNNEL_PROFILE_BASE64 || secrets.APPLE_TUNNEL_PROFILE_BASE64 }}
+          ASC_KEY_BASE64: ${{ inputs.testflight && secrets.ASC_KEY_BASE64 || '' }}
           ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          KNOTLESS_AD_HOC_KEY: ${{ inputs.ad_hoc && secrets.KNOTLESS_AD_HOC_KEY || '' }}
+          IOS_DISTRIBUTION: ${{ inputs.ad_hoc && 'ad-hoc' || 'testflight' }}
         run: bash ios/testflight.sh
+      - name: Save encrypted Ad Hoc package
+        if: inputs.ad_hoc
+        uses: actions/upload-artifact@v4
+        with:
+          name: Knotless-Ad-Hoc
+          path: ios/.build/Knotless-Ad-Hoc.ipa.enc
+          if-no-files-found: error
+          retention-days: 1

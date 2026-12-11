@@ -4,8 +4,13 @@ cd "$(dirname "$0")"
 
 : "${APPLE_TEAM_ID:?}" "${KNOTLESS_BUNDLE_ID:?}" "${APPLE_CERTIFICATE_BASE64:?}"
 : "${APPLE_CERTIFICATE_PASSWORD:?}" "${APPLE_APP_PROFILE_BASE64:?}" "${APPLE_TUNNEL_PROFILE_BASE64:?}"
-: "${ASC_KEY_BASE64:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}"
 : "${GITHUB_RUN_NUMBER:?}" "${GITHUB_RUN_ATTEMPT:?}"
+export IOS_DISTRIBUTION="${IOS_DISTRIBUTION:-testflight}"
+case "$IOS_DISTRIBUTION" in
+  testflight) : "${ASC_KEY_BASE64:?}" "${ASC_KEY_ID:?}" "${ASC_ISSUER_ID:?}" ;;
+  ad-hoc) : "${KNOTLESS_AD_HOC_KEY:?}" ;;
+  *) printf 'Unknown iOS distribution method\n' >&2; exit 1 ;;
+esac
 umask 077
 work="$(mktemp -d)"
 keychain="$work/signing.keychain-db"
@@ -37,8 +42,10 @@ from pathlib import Path
 work = Path(sys.argv[1])
 team = os.environ["APPLE_TEAM_ID"]
 bundle = os.environ["KNOTLESS_BUNDLE_ID"]
+ad_hoc = os.environ["IOS_DISTRIBUTION"] == "ad-hoc"
 profiles = {}
 prefixes = set()
+devices = []
 for filename, identifier in (("app", bundle), ("tunnel", bundle + ".tunnel")):
     with (work / f"{filename}.plist").open("rb") as file:
         profile = plistlib.load(file)
@@ -49,19 +56,26 @@ for filename, identifier in (("app", bundle), ("tunnel", bundle + ".tunnel")):
         raise SystemExit(f"The {filename} signing profile belongs to a different team or bundle.")
     if "packet-tunnel-provider" not in entitlements.get("com.apple.developer.networking.networkextension", []):
         raise SystemExit(f"Enable the Network Extensions capability for the {filename} app ID.")
-    if "ProvisionedDevices" in profile or profile.get("ProvisionsAllDevices"):
-        raise SystemExit(f"The {filename} profile must be an App Store distribution profile.")
+    registered = profile.get("ProvisionedDevices", [])
+    if bool(registered) != ad_hoc or profile.get("ProvisionsAllDevices") or entitlements.get("get-task-allow"):
+        raise SystemExit(f"The {filename} profile has the wrong distribution method.")
+    devices.append(set(registered))
     profiles[identifier] = profile["UUID"]
 if len(prefixes) != 1:
     raise SystemExit("Both signing profiles must have the same App ID prefix for Keychain Sharing.")
+if devices[0] != devices[1]:
+    raise SystemExit("Both signing profiles must include the same devices.")
 (work / "keychain-group").write_text(prefixes.pop() + "." + bundle + ".shared")
+options = {
+    "destination": "export" if ad_hoc else "upload",
+    "method": "release-testing" if ad_hoc else "app-store-connect",
+    "teamID": team, "signingStyle": "manual", "signingCertificate": "Apple Distribution",
+    "provisioningProfiles": profiles, "manageAppVersionAndBuildNumber": False
+}
+if not ad_hoc:
+    options["testFlightInternalTestingOnly"] = True
 with (work / "ExportOptions.plist").open("wb") as file:
-    plistlib.dump({
-        "destination": "upload", "method": "app-store-connect", "teamID": team,
-        "signingStyle": "manual", "signingCertificate": "Apple Distribution",
-        "provisioningProfiles": profiles, "testFlightInternalTestingOnly": True,
-        "manageAppVersionAndBuildNumber": False
-    }, file)
+    plistlib.dump(options, file)
 PY
 
 read_plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$work/$1.plist"; }
@@ -84,8 +98,24 @@ xcodebuild -project Knotless.xcodeproj -scheme Knotless -configuration Release \
   KNOTLESS_BUNDLE_ID="$KNOTLESS_BUNDLE_ID" KNOTLESS_KEYCHAIN_GROUP="$(cat "$work/keychain-group")" \
   KNOTLESS_APP_PROFILE="$(read_plist app Name)" KNOTLESS_TUNNEL_PROFILE="$(read_plist tunnel Name)" \
   CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" archive
-decode "$ASC_KEY_BASE64" "$work/AuthKey.p8"
-xcodebuild -exportArchive -archivePath "$work/Knotless.xcarchive" \
-  -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export" \
-  -allowProvisioningUpdates -authenticationKeyPath "$work/AuthKey.p8" \
-  -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+export_args=(-exportArchive -archivePath "$work/Knotless.xcarchive" \
+  -exportOptionsPlist "$work/ExportOptions.plist" -exportPath "$work/export")
+if [[ "$IOS_DISTRIBUTION" == testflight ]]; then
+  decode "$ASC_KEY_BASE64" "$work/AuthKey.p8"
+  xcodebuild "${export_args[@]}" -allowProvisioningUpdates -authenticationKeyPath "$work/AuthKey.p8" \
+    -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"
+else
+  xcodebuild "${export_args[@]}"
+  node --input-type=module - "$work/export/Knotless.ipa" ".build/Knotless-Ad-Hoc.ipa.enc" <<'JS'
+import { createCipheriv, randomBytes } from 'node:crypto';
+import { readFileSync, writeFileSync } from 'node:fs';
+
+const key = Buffer.from(process.env.KNOTLESS_AD_HOC_KEY, 'base64');
+const nonce = randomBytes(12);
+const cipher = createCipheriv('aes-256-gcm', key, nonce);
+const [input, output] = process.argv.slice(2);
+const ciphertext = Buffer.concat([cipher.update(readFileSync(input)), cipher.final()]);
+// The public repository receives only the nonce, authentication tag and ciphertext.
+writeFileSync(output, Buffer.concat([nonce, cipher.getAuthTag(), ciphertext]));
+JS
+fi
