@@ -73,7 +73,7 @@ options = {
     "provisioningProfiles": profiles, "manageAppVersionAndBuildNumber": False
 }
 if not ad_hoc:
-    options["testFlightInternalTestingOnly"] = True
+    options["testFlightInternalTestingOnly"] = os.environ.get("IOS_TESTFLIGHT_INTERNAL_ONLY", "true") == "true"
 with (work / "ExportOptions.plist").open("wb") as file:
     plistlib.dump(options, file)
 PY

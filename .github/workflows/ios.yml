@@ -7,7 +7,11 @@ on:
   workflow_dispatch:
     inputs:
       testflight:
-        description: Upload a signed build to internal TestFlight
+        description: Upload a signed build to TestFlight
+        type: boolean
+        default: false
+      testflight_external:
+        description: Allow the TestFlight upload to be submitted for external beta review
         type: boolean
         default: false
       ad_hoc:
@@ -68,6 +72,7 @@ jobs:
           ASC_KEY_BASE64: ${{ inputs.testflight && secrets.ASC_KEY_BASE64 || '' }}
           ASC_KEY_ID: ${{ vars.ASC_KEY_ID }}
           ASC_ISSUER_ID: ${{ vars.ASC_ISSUER_ID }}
+          IOS_TESTFLIGHT_INTERNAL_ONLY: ${{ inputs.testflight_external && 'false' || 'true' }}
           KNOTLESS_AD_HOC_KEY: ${{ inputs.ad_hoc && secrets.KNOTLESS_AD_HOC_KEY || '' }}
           IOS_DISTRIBUTION: ${{ inputs.ad_hoc && 'ad-hoc' || 'testflight' }}
         run: bash ios/testflight.sh
