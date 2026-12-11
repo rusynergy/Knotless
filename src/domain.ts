@@ -4,10 +4,31 @@ export type Server = { id: string; name: string; host: string; port: number; pro
 export type Rule = { type: 'field'; outboundTag: string; domain?: string[]; ip?: string[]; port?: string; network?: string };
 export const DEFAULT_RULES = '# Правила применяются сверху вниз\n# Действия: proxy, direct, block\ndefault: proxy\n\nip(geoip:private) -> direct\n';
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function needsLegacyCoreHint(server: Server): boolean {
+  // parseVless currently accepts only encryption=none.
+  if (server.security !== 'none') return false;
+  let host = server.host;
+  if (host.includes(':')) {
+    // URL parsing canonicalizes IPv6 literals, including IPv4-mapped addresses.
+    const mapped = /^::ffff:([\da-f]+):([\da-f]+)$/i.exec(host);
+    if (!mapped) return host !== '::1' && !/^(?:f[cd]|fe[89ab])/i.test(host);
+    const high = parseInt(mapped[1], 16), low = parseInt(mapped[2], 16);
+    host = [high >> 8, high & 255, low >> 8, low & 255].join('.');
+  }
+  if (!/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) return false;
+  const octets = host.split('.').map(Number);
+  if (octets.some(n => n > 255)) return false;
+  const [a,b] = octets;
+  return !(a === 10 || a === 127 || (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) || (a === 169 && b === 254));
+}
 export function parseVless(text: string): Server {
   let u: URL;
-  try { u = new URL(text.trim()); } catch { throw new Error('Некорректная ссылка сервера.'); }
-  if (u.protocol !== 'vless:') throw new Error('В этой версии поддерживаются ссылки vless://.');
+  const link = text.trim();
+  if (!/^vless:\/\//i.test(link)) throw new Error('В этой версии поддерживаются ссылки vless://.');
+  // Older Android WebViews treat custom schemes as opaque. HTTPS uses the
+  // same default port and exposes the authority through the standard URL API.
+  try { u = new URL('https://' + link.slice(8)); } catch { throw new Error('Некорректная ссылка сервера.'); }
   const id = decodeURIComponent(u.username);
   if (!uuid.test(id)) throw new Error('В ссылке должен быть корректный UUID VLESS.');
   const host = u.hostname.replace(/^\[|\]$/g, '');
@@ -29,22 +50,37 @@ export function parseVless(text: string): Server {
   if (transport === 'ws') stream.wsSettings = { path: p.get('path') || '/', headers: p.get('host') ? { Host: p.get('host') } : {} };
   if (transport === 'grpc') stream.grpcSettings = { serviceName: p.get('serviceName') || '', multiMode: p.get('mode') === 'multi' };
   if (transport === 'xhttp') {
-    if (p.has('extra')) throw new Error('Расширенные XHTTP extra пока не поддерживаются.');
-    stream.xhttpSettings = { path: p.get('path') || '/', host: p.get('host') || '', mode: p.get('mode') || 'auto' };
+    let extra: Record<string, unknown> = {};
+    if (p.has('extra')) {
+      try { extra = JSON.parse(p.get('extra')!); }
+      catch { throw new Error('Параметр XHTTP extra должен содержать JSON-объект.'); }
+      if (!extra || typeof extra !== 'object' || Array.isArray(extra) ||
+          Object.keys(extra).some(key => !['mode', 'xPaddingBytes'].includes(key))) {
+        throw new Error('В XHTTP extra поддерживаются mode и xPaddingBytes.');
+      }
+    }
+    const mode = p.get('mode') || extra.mode || 'auto';
+    if (!['auto', 'packet-up', 'stream-up', 'stream-one'].some(value => value === mode)) throw new Error('Некорректный режим XHTTP.');
+    const padding = extra.xPaddingBytes ?? p.get('x_padding_bytes');
+    if (padding != null && (typeof padding !== 'string' || !/^\d+(?:-\d+)?$/.test(padding))) throw new Error('Некорректный xPaddingBytes.');
+    stream.xhttpSettings = { path: p.get('path') || '/', host: p.get('host') || '', mode, ...(padding != null ? { xPaddingBytes: padding } : {}) };
   }
   if (transport === 'httpupgrade') stream.httpupgradeSettings = { path: p.get('path') || '/', host: p.get('host') || host };
   if (['tcp', 'raw'].includes(transport) && p.get('headerType') && p.get('headerType') !== 'none') throw new Error('TCP headerType пока не поддерживается.');
   return { id: crypto.randomUUID(), name: decodeURIComponent(u.hash.slice(1)) || host, host, port, protocol: 'VLESS', transport, security,
     outbound: { tag: 'proxy', protocol: 'vless', settings: { vnext: [{ address: host, port, users: [{ id, encryption: 'none', ...(p.get('flow') ? { flow: p.get('flow') } : {}) }] }] }, streamSettings: stream } };
 }
-export function compileRouting(source: string): { defaultTag: string; rules: Rule[] } {
+export function compileRouting(source: string): { defaultTag: string; rules: Rule[]; domainStrategy?: string } {
   let defaultTag = 'proxy'; let hasDefault = false;
+  let domainStrategy: string | undefined;
   const rules: Rule[] = [];
   source.split(/\r?\n/).forEach((raw, index) => {
     const line = raw.trim(); if (!line || line.startsWith('#')) return;
     const fail = (message: string): never => { throw new Error(`Строка ${index + 1}: ${message}`); };
     const def = /^default:\s*(proxy|direct|block)$/.exec(line);
     if (def) { if (hasDefault) fail('default указан дважды.'); hasDefault = true; defaultTag = def[1]; return; }
+    const strategy = /^domainStrategy:\s*(AsIs|IPIfNonMatch|IPOnDemand)$/.exec(line);
+    if (strategy) { if (domainStrategy) fail('domainStrategy указан дважды.'); domainStrategy = strategy[1]; return; }
     const match = /^(.+)\s*->\s*(proxy|direct|block)$/.exec(line);
     if (!match) fail('ожидается domain(...), ip(...), port(...) или network(...) -> действие.');
     const [, conditions, target] = match!;
@@ -96,13 +132,13 @@ export function compileRouting(source: string): { defaultTag: string; rules: Rul
     }
     rules.push(rule);
   });
-  return { defaultTag, rules };
+  return { defaultTag, rules, ...(domainStrategy ? { domainStrategy } : {}) };
 }
 export function buildConfig(server: Server, source: string, probe = false, fragment?: FragmentSettings): Record<string, unknown> {
-  const route = probe ? { defaultTag: 'proxy', rules: [] } : compileRouting(source);
+  const route = probe ? { defaultTag: 'proxy', rules: [], domainStrategy: 'AsIs' } : compileRouting(source);
   const proxy = fragment?.enabled ? { ...server.outbound, streamSettings: { ...(server.outbound.streamSettings as object), finalmask: fragmentMask(fragment) } } : server.outbound;
   const outbounds = [proxy, { tag: 'direct', protocol: 'freedom' }, { tag: 'block', protocol: 'blackhole' }];
   outbounds.sort((a, b) => Number(b.tag === route.defaultTag) - Number(a.tag === route.defaultTag));
   return { log: { loglevel: 'warning' }, inbounds: [], outbounds: probe ? [proxy] : outbounds,
-    routing: { domainStrategy: 'AsIs', rules: route.rules } };
+    routing: { domainStrategy: route.domainStrategy || 'AsIs', rules: route.rules } };
 }
