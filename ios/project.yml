@@ -28,7 +28,11 @@ targets:
       properties:
         CFBundleDisplayName: Knotless
         UILaunchScreen: {}
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         KnotlessKeychainGroup: $(KNOTLESS_KEYCHAIN_GROUP)
     settings:
       base:
@@ -51,6 +55,7 @@ targets:
     info:
       path: .build/Tunnel-Info.plist
       properties:
+        CFBundleDisplayName: Knotless VPN
         KnotlessKeychainGroup: $(KNOTLESS_KEYCHAIN_GROUP)
         NSExtension:
           NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
