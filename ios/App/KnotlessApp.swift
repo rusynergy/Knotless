@@ -4,8 +4,18 @@ import SwiftUI
 
 @main
 struct KnotlessApp: App {
+    @AppStorage("privacyNoticeAcknowledged") private var privacyNoticeAcknowledged = false
+
     var body: some Scene {
-        WindowGroup { ClientView() }
+        WindowGroup {
+            if privacyNoticeAcknowledged {
+                ClientView()
+            } else {
+                NavigationStack {
+                    PrivacyNoticeView { privacyNoticeAcknowledged = true }
+                }
+            }
+        }
     }
 }
 
@@ -264,6 +274,7 @@ struct ClientView: View {
                 }
             }
             Section("Приложение") {
+                NavigationLink("Конфиденциальность") { PrivacyNoticeView() }
                 Picker("Оформление", selection: Binding(
                     get: { model.data.theme },
                     set: { theme in Task { await model.selectTheme(theme) } }

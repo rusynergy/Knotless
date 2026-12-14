@@ -18,6 +18,10 @@ on:
         description: Export an encrypted Ad Hoc build for registered devices
         type: boolean
         default: false
+      screenshots:
+        description: Capture release screenshots on an iPhone simulator
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -45,6 +49,44 @@ jobs:
           xcodebuild -project ios/Knotless.xcodeproj -scheme Knotless -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath ios/.build/DerivedData \
             CODE_SIGNING_ALLOWED=NO build
+      - name: Capture screenshots
+        if: inputs.screenshots
+        run: |
+          xcrun simctl list devices available --json > ios/.build/simulator-devices.json
+          device=$(node --input-type=commonjs -e '
+            const { devices } = require("./ios/.build/simulator-devices.json");
+            const iPhones = Object.entries(devices)
+              .filter(([runtime]) => runtime.includes("SimRuntime.iOS-"))
+              .reverse().flatMap(([, devices]) => devices);
+            const phone = iPhones.find(d => d.name === "iPhone 17 Pro Max") ??
+              iPhones.find(d => d.name === "iPhone 16 Pro Max");
+            if (!phone) process.exit(1);
+            process.stdout.write(phone.udid);
+          ')
+          xcrun simctl boot "$device"
+          xcrun simctl bootstatus "$device" -b
+          xcodebuild -project ios/Knotless.xcodeproj -scheme Knotless -configuration Debug \
+            -destination "id=$device" -derivedDataPath ios/.build/SimulatorData \
+            CODE_SIGNING_ALLOWED=NO build
+          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active \
+            --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+          xcrun simctl ui "$device" appearance light
+          xcrun simctl install "$device" ios/.build/SimulatorData/Build/Products/Debug-iphonesimulator/Knotless.app
+          mkdir -p ios/.build/Screenshots
+          xcrun simctl launch "$device" app.knotless.ios -AppleLanguages '(ru)' -AppleLocale ru_RU
+          sleep 4
+          xcrun simctl io "$device" screenshot ios/.build/Screenshots/privacy.png
+          xcrun simctl launch --terminate-running-process "$device" app.knotless.ios \
+            -privacyNoticeAcknowledged YES -AppleLanguages '(ru)' -AppleLocale ru_RU
+          sleep 7
+          xcrun simctl io "$device" screenshot ios/.build/Screenshots/servers.png
+      - name: Save screenshots
+        if: inputs.screenshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: Knotless-App-Store-Screenshots
+          path: ios/.build/Screenshots/*.png
+          if-no-files-found: error
 
   testflight:
     name: ${{ inputs.ad_hoc && 'Ad Hoc' || 'TestFlight' }}
