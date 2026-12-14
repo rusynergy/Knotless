@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}-${{ inputs.screenshots || false }}
+  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}-${{ inputs.screenshots || false }}-build
   cancel-in-progress: false
 
 jobs:
@@ -45,12 +45,14 @@ jobs:
       - run: brew install xcodegen
       - run: bash ios/prepare-apple.sh
       - name: Build for iPhone
+        if: inputs.screenshots != true
         run: |
           xcodebuild -project ios/Knotless.xcodeproj -scheme Knotless -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath ios/.build/DerivedData \
             CODE_SIGNING_ALLOWED=NO build
-      - name: Capture screenshots
+      - name: Boot the screenshot device
         if: inputs.screenshots
+        timeout-minutes: 5
         run: |
           xcrun simctl list devices available --json > ios/.build/simulator-devices.json
           device=$(node --input-type=commonjs -e '
@@ -63,14 +65,22 @@ jobs:
             if (!phone) process.exit(1);
             process.stdout.write(phone.udid);
           ')
+          printf 'KNOTLESS_SCREENSHOT_DEVICE=%s\n' "$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device" -b
-          xcodebuild -project ios/Knotless.xcodeproj -scheme Knotless -configuration Debug \
-            -destination "id=$device" -derivedDataPath ios/.build/SimulatorData \
+      - name: Build for the iPhone simulator
+        if: inputs.screenshots
+        timeout-minutes: 8
+        run: |
+          xcodebuild -quiet -project ios/Knotless.xcodeproj -scheme Knotless -configuration Debug \
+            -destination "id=$KNOTLESS_SCREENSHOT_DEVICE" -derivedDataPath ios/.build/SimulatorData \
             CODE_SIGNING_ALLOWED=NO build
-          xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active \
-            --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
-          xcrun simctl ui "$device" appearance light
+      - name: Capture screenshots
+        if: inputs.screenshots
+        timeout-minutes: 3
+        run: |
+          set -x
+          device="$KNOTLESS_SCREENSHOT_DEVICE"
           xcrun simctl install "$device" ios/.build/SimulatorData/Build/Products/Debug-iphonesimulator/Knotless.app
           mkdir -p ios/.build/Screenshots
           xcrun simctl launch "$device" app.knotless.ios -AppleLanguages '(ru)' -AppleLocale ru_RU
