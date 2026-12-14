@@ -58,8 +58,8 @@ jobs:
             const iPhones = Object.entries(devices)
               .filter(([runtime]) => runtime.includes("SimRuntime.iOS-"))
               .reverse().flatMap(([, devices]) => devices);
-            const phone = iPhones.find(d => d.name === "iPhone 17 Pro Max") ??
-              iPhones.find(d => d.name === "iPhone 16 Pro Max");
+            const phone = iPhones.find(d => d.name === "iPhone 17 Pro") ??
+              iPhones.find(d => d.name === "iPhone 16 Pro");
             if (!phone) process.exit(1);
             process.stdout.write(phone.udid);
           ')
