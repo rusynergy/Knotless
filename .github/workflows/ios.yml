@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}
+  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}-${{ inputs.screenshots || false }}
   cancel-in-progress: false
 
 jobs:

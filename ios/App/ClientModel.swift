@@ -217,6 +217,23 @@ final class ClientModel: ObservableObject {
         }
     }
 
+    func clearLocalData() async {
+        await operation {
+            if !idle {
+                vpn.stop()
+                try await vpn.waitForDisconnection()
+            }
+            try await vpn.removeConfiguration()
+            try Profile.removeActiveProfile()
+            try store(ClientData())
+            delays = [:]
+            httpsDelays = [:]
+            traffic = nil
+            rates = []
+            diagnostics = []
+        }
+    }
+
     func updateSubscription(_ subscription: Subscription, silent: Bool = false) async {
         await operation({
             var sub = subscription

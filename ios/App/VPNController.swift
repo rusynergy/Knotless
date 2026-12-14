@@ -33,6 +33,12 @@ final class VPNController {
 
     func stop() { manager?.connection.stopVPNTunnel() }
 
+    func removeConfiguration() async throws {
+        try await load()
+        try await manager?.removeFromPreferences()
+        manager = nil
+    }
+
     func traffic() async throws -> TunnelTraffic? {
         guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return nil }
         let reply: Data? = try await withCheckedThrowingContinuation { continuation in

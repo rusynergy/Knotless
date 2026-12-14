@@ -34,6 +34,12 @@ struct Profile: Codable {
         try Self.write(self, account: "active-profile")
     }
 
+    static func removeActiveProfile() throws {
+        let query = try keychainQuery(account: "active-profile")
+        let status = SecItemDelete(query as CFDictionary)
+        if status != errSecItemNotFound { try check(status) }
+    }
+
     static func write<Value: Encodable>(_ value: Value, account: String) throws {
         var query = try keychainQuery(account: account)
         let data = try JSONEncoder().encode(value)

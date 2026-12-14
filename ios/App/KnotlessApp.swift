@@ -25,6 +25,7 @@ struct ClientView: View {
     @State private var search = ""
     @State private var sortByDelay = false
     @State private var sheet: ClientSheet?
+    @State private var confirmingDataDeletion = false
 
     private var servers: [ServerEntry] {
         let filtered = model.data.servers.filter {
@@ -288,7 +289,19 @@ struct ClientView: View {
                     LabeledContent("Версия", value: version)
                 }
             }
+            Section {
+                Button("Удалить данные приложения", role: .destructive) {
+                    confirmingDataDeletion = true
+                }.disabled(!model.ready || model.busy)
+            }
         }.navigationTitle("Настройки")
+            .confirmationDialog("Удалить данные приложения?", isPresented: $confirmingDataDeletion, titleVisibility: .visible) {
+                Button("Удалить данные", role: .destructive) {
+                    Task { await model.clearLocalData() }
+                }
+            } message: {
+                Text("VPN отключится, а серверы, подписки, правила и локальные настройки будут удалены с этого iPhone.")
+            }
     }
 
     @ViewBuilder private func sheetContent(_ item: ClientSheet) -> some View {
