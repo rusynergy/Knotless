@@ -27,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}-${{ inputs.screenshots || false }}-build
+  group: ios-${{ github.ref }}-${{ inputs.testflight || false }}-${{ inputs.ad_hoc || false }}-${{ inputs.screenshots || false }}-sim
   cancel-in-progress: false
 
 jobs:
@@ -74,14 +74,17 @@ jobs:
         run: |
           xcodebuild -quiet -project ios/Knotless.xcodeproj -scheme Knotless -configuration Debug \
             -destination "id=$KNOTLESS_SCREENSHOT_DEVICE" -derivedDataPath ios/.build/SimulatorData \
-            CODE_SIGNING_ALLOWED=NO build
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            KNOTLESS_KEYCHAIN_GROUP=KNOTLESSCI.app.knotless.ios.shared build
       - name: Capture screenshots
         if: inputs.screenshots
         timeout-minutes: 3
         run: |
           set -x
           device="$KNOTLESS_SCREENSHOT_DEVICE"
-          xcrun simctl install "$device" ios/.build/SimulatorData/Build/Products/Debug-iphonesimulator/Knotless.app
+          app=ios/.build/SimulatorData/Build/Products/Debug-iphonesimulator/Knotless.app
+          codesign --verify --deep "$app"
+          xcrun simctl install "$device" "$app"
           mkdir -p ios/.build/Screenshots
           xcrun simctl launch "$device" app.knotless.ios -AppleLanguages '(ru)' -AppleLocale ru_RU
           sleep 4
