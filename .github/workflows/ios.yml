@@ -69,7 +69,7 @@ jobs:
             -destination "id=$device" -derivedDataPath ios/.build/SimulatorData \
             CODE_SIGNING_ALLOWED=NO build
           xcrun simctl status_bar "$device" override --time '9:41' --dataNetwork wifi --wifiMode active \
-            --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState unplugged --batteryLevel 100
+            --wifiBars 3 --cellularMode active --cellularBars 4 --batteryState discharging --batteryLevel 100
           xcrun simctl ui "$device" appearance light
           xcrun simctl install "$device" ios/.build/SimulatorData/Build/Products/Debug-iphonesimulator/Knotless.app
           mkdir -p ios/.build/Screenshots
