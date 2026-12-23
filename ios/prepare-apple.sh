@@ -38,6 +38,14 @@ checkout Xray-core "$core_sha" "$work/core"
   cd "$work/bridge"
   export GOWORK=off
   go mod edit -replace=github.com/xtls/xray-core=../core
+  # Xray 26.12.22 embeds conf.Address by value. The pinned bridge helper
+  # always returns an allocated address, so unwrap it at the six call sites.
+  sed -i '' 's/settings.Address = parseAddress(/settings.Address = *parseAddress(/g' share/parse_share.go
+  sed -i '' -e 's/Address: parseAddress(/Address: *parseAddress(/g' \
+    -e 's/settings.Address == nil/settings.Address.Address == nil/g' share/hysteria2.go
+  [[ "$(grep -c -F 'settings.Address = *parseAddress(' share/parse_share.go)" -eq 5 ]]
+  grep -q -F 'Address: *parseAddress(' share/hysteria2.go
+  grep -q -F 'settings.Address.Address == nil' share/hysteria2.go
   cat > "$work/check.go" <<'GO'
 package main
 import (
