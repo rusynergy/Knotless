@@ -10,7 +10,9 @@ describe('iOS profile', () => {
     expect(profile.host).toBe('example.com');
     expect(routing.rules.map((rule: { outboundTag: string }) => rule.outboundTag)).toEqual(['knotless-dns', 'proxy', 'block']);
     expect(outbounds.map((outbound: { tag: string }) => outbound.tag)).toEqual(['direct', 'proxy', 'block', 'knotless-dns']);
-    expect(outbounds[1].settings.vnext[0].port).toBe(8443);
+    expect(outbounds[1].settings).toEqual({
+      address: 'example.com', port: 8443, id: '11111111-2222-4333-8444-555555555555', encryption: 'none'
+    });
     expect(outbounds[3].streamSettings.sockopt.dialerProxy).toBe('proxy');
   });
 

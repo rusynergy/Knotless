@@ -1,7 +1,7 @@
 import { DEFAULT_RULES, buildConfig, compileRouting, parseVless } from '../../src/domain';
 import { fragmentMask } from '../../src/fragment-config';
 import { happProfile } from '../../src/routing-profiles';
-import { makeProfile } from './config';
+import { iosServer, makeProfile } from './config';
 
 Object.assign(globalThis, {
   knotless: {
@@ -26,7 +26,7 @@ Object.assign(globalThis, {
       return { links, skipped };
     },
     probeConfig: (link: string, fragment: Parameters<typeof fragmentMask>[0]) =>
-      JSON.stringify(buildConfig(parseVless(link), '', true, fragment)),
+      JSON.stringify(buildConfig(iosServer(link), '', true, fragment)),
     happProfile,
     makeProfile
   }

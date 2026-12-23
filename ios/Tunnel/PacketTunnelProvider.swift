@@ -110,6 +110,24 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
               let geo = Bundle.main.resourceURL?.appendingPathComponent("Geo") else {
             throw VPNError("Конфигурация Xray повреждена.")
         }
+        // The system VPN switch may start a profile saved by an older app
+        // before the user has opened the new version.
+        if var outbounds = config["outbounds"] as? [[String: Any]] {
+            for i in outbounds.indices where outbounds[i]["protocol"] as? String == "vless" {
+                guard let settings = outbounds[i]["settings"] as? [String: Any],
+                      let targets = settings["vnext"] as? [[String: Any]] else { continue }
+                guard targets.count == 1, let address = targets[0]["address"] as? String,
+                      let port = targets[0]["port"] as? Int,
+                      let users = targets[0]["users"] as? [[String: Any]], users.count == 1 else {
+                    throw VPNError("Откройте Knotless и выберите сервер заново.")
+                }
+                var flat = users[0]
+                flat["address"] = address
+                flat["port"] = port
+                outbounds[i]["settings"] = flat
+            }
+            config["outbounds"] = outbounds
+        }
         config["env"] = ["xray.tun.fd": String(fd), "xray.location.asset": geo.path]
         config["inbounds"] = [[
             "tag": "knotless-tun", "protocol": "tun", "port": 0,
