@@ -1,5 +1,6 @@
 name: Knotless
 options:
+  developmentLanguage: ru
   deploymentTarget:
     iOS: "16.0"
 settings:

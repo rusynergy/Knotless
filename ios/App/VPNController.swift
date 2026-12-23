@@ -39,6 +39,18 @@ final class VPNController {
         manager = nil
     }
 
+    func directTCP(_ probe: TCPProbe) async throws -> Int? {
+        guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return nil }
+        let request = try JSONEncoder().encode(probe)
+        let reply: Data? = try await withCheckedThrowingContinuation { continuation in
+            do {
+                try session.sendProviderMessage(request) { continuation.resume(returning: $0) }
+            } catch { continuation.resume(throwing: error) }
+        }
+        guard let reply else { return nil }
+        return try JSONDecoder().decode(Int.self, from: reply)
+    }
+
     func traffic() async throws -> TunnelTraffic? {
         guard status == .connected, let session = manager?.connection as? NETunnelProviderSession else { return nil }
         let reply: Data? = try await withCheckedThrowingContinuation { continuation in

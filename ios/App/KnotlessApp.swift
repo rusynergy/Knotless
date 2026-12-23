@@ -6,15 +6,20 @@ import SwiftUI
 struct KnotlessApp: App {
     @AppStorage("privacyNoticeAcknowledged") private var privacyNoticeAcknowledged = false
 
+    @AppStorage("appLanguage") private var language = "system"
+
     var body: some Scene {
         WindowGroup {
-            if privacyNoticeAcknowledged {
-                ClientView()
-            } else {
-                NavigationStack {
-                    PrivacyNoticeView { privacyNoticeAcknowledged = true }
+            Group {
+                if privacyNoticeAcknowledged {
+                    ClientView()
+                } else {
+                    NavigationStack {
+                        PrivacyNoticeView { privacyNoticeAcknowledged = true }
+                    }
                 }
             }
+            .environment(\.locale, language == "system" ? Locale.current : Locale(identifier: language))
         }
     }
 }
@@ -22,6 +27,7 @@ struct KnotlessApp: App {
 struct ClientView: View {
     @StateObject private var model = ClientModel()
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage("appLanguage") private var language = "system"
     @State private var search = ""
     @AppStorage("serverOrder") private var serverOrder = "original"
     @State private var sheet: ClientSheet?
@@ -84,7 +90,7 @@ struct ClientView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(connectionStatus).font(.headline)
                         if model.connected, let health = model.health {
-                            Text(health).font(.caption).foregroundStyle(.secondary)
+                            Text(LocalizedStringKey(health)).font(.caption).foregroundStyle(.secondary)
                         }
                         if let server = model.selectedServer {
                             Text(server.name).font(.subheadline).foregroundStyle(.secondary)
@@ -93,7 +99,7 @@ struct ClientView: View {
                     Spacer()
                     if model.busy { ProgressView() }
                 }
-                Button(model.idle ? "Подключить" : "Отключить") { Task { await model.toggleVPN() } }
+                Button(LocalizedStringKey(model.idle ? "Подключить" : "Отключить")) { Task { await model.toggleVPN() } }
                     .buttonStyle(.borderedProminent)
                     .disabled(model.busy || !model.ready || (model.idle && model.selectedServer == nil))
                     .frame(maxWidth: .infinity, alignment: .center)
@@ -143,10 +149,13 @@ struct ClientView: View {
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 4)
+                            VStack(alignment: .trailing) {
                             if let delay = model.httpsDelays[server.id] {
                                 Text("HTTPS \(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            } else if let delay = model.delays[server.id] {
+                            }
+                            if let delay = model.delays[server.id] {
                                 Text("TCP \(delay) мс").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                             }
                             if model.data.selectedServer == server.id {
                                 Image(systemName: "checkmark").foregroundStyle(Color.accentColor)
@@ -200,7 +209,7 @@ struct ClientView: View {
                     }.disabled(servers.isEmpty || model.busy)
                     Button { Task { await model.testAllTCP(servers) } } label: {
                         Label("Проверить TCP у серверов", systemImage: "stopwatch")
-                    }.disabled(servers.isEmpty || !model.idle || model.busy)
+                    }.disabled(servers.isEmpty || !model.canTestTCP || model.busy)
                     Picker("Сортировка", selection: $serverOrder) {
                         Text("В порядке добавления").tag("original")
                         Text("По имени").tag("name")
@@ -217,7 +226,7 @@ struct ClientView: View {
         ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .binary)
     }
 
-    private var connectionStatus: String {
+    private var connectionStatus: LocalizedStringKey {
         switch model.status {
         case .connected: return "VPN подключён"
         case .connecting: return "Подключение…"
@@ -230,7 +239,7 @@ struct ClientView: View {
     @ViewBuilder private func serverActions(_ server: ServerEntry) -> some View {
         Button { sheet = .share(server) } label: { Label("Поделиться", systemImage: "square.and.arrow.up") }
         Button { Task { await model.testTCP(server) } } label: { Label("Проверить TCP", systemImage: "timer") }
-            .disabled(!model.idle || model.busy)
+            .disabled(!model.canTestTCP || model.busy)
         Button { Task { await model.testHTTPS([server]) } } label: { Label("Проверить HTTPS", systemImage: "network") }
             .disabled(model.busy)
         if server.subscriptionID == nil {
@@ -274,7 +283,7 @@ struct ClientView: View {
     private func routeRow(_ name: String, id: String?) -> some View {
         Button { Task { await model.selectRoute(id) } } label: {
             HStack {
-                Text(name).foregroundStyle(.primary)
+                Group { if id == nil { Text("По умолчанию") } else { Text(name) } }.foregroundStyle(.primary)
                 Spacer()
                 if model.data.selectedRoute == id {
                     Image(systemName: "checkmark").foregroundStyle(Color.accentColor).accessibilityLabel("Выбран")
@@ -308,6 +317,12 @@ struct ClientView: View {
             }
             Section("Приложение") {
                 NavigationLink("Конфиденциальность") { PrivacyNoticeView() }
+                Picker("Язык", selection: $language) {
+                    Text("Как на iPhone").tag("system")
+                    Text(verbatim: "Русский").tag("ru")
+                    Text(verbatim: "English").tag("en")
+                    Text(verbatim: "简体中文").tag("zh-Hans")
+                }
                 Picker("Оформление", selection: Binding(
                     get: { model.data.theme },
                     set: { theme in Task { await model.selectTheme(theme) } }
@@ -329,6 +344,8 @@ struct ClientView: View {
         }.navigationTitle("Настройки")
             .confirmationDialog("Удалить данные приложения?", isPresented: $confirmingDataDeletion, titleVisibility: .visible) {
                 Button("Удалить данные", role: .destructive) {
+                    serverOrder = "original"
+                    language = "system"
                     Task { await model.clearLocalData() }
                 }
             } message: {
@@ -344,8 +361,7 @@ struct ClientView: View {
                 Task { await model.importLinks(input) }
             }
         case .server(let server):
-            ServerDetailsView(server: server, delay: model.delays[server.id], httpsDelay: model.httpsDelays[server.id],
-                              canTest: model.idle, busy: model.busy,
+            ServerDetailsView(model: model, server: server,
                               onSave: { name in perform { await model.renameServer(server, name: name) } },
                               onTest: { Task { await model.testTCP(server) } },
                               onHTTPS: { Task { await model.testHTTPS([server]) } },

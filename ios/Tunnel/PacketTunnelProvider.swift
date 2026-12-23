@@ -58,6 +58,15 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
 
     override func handleAppMessage(_ messageData: Data, completionHandler: ((Data?) -> Void)?) {
         queue.async {
+            if self.coreRunning, messageData.count <= 1024,
+               let probe = try? JSONDecoder().decode(TCPProbe.self, from: messageData) {
+                // Outbound connections created by this provider use the underlying network.
+                Task {
+                    guard let delay = await probe.run() else { completionHandler?(nil); return }
+                    completionHandler?(try? JSONEncoder().encode(delay))
+                }
+                return
+            }
             guard messageData == Data("traffic".utf8), let bridge = self.bridge else {
                 completionHandler?(nil)
                 return

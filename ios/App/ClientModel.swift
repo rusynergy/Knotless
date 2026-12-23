@@ -420,15 +420,15 @@ final class ClientModel: ObservableObject {
             defer { tcpProgress = nil }
             var success = 0
             var tested = 0
+            let originalStatus = vpn.status
             for server in servers {
-                guard !stopBatch, vpn.status == .disconnected || vpn.status == .invalid else { break }
+                guard !stopBatch, vpn.status == originalStatus, canTestTCP else { break }
                 tcpProgress = "TCP · \(tested + 1) из \(servers.count)"
                 delays.removeValue(forKey: server.id)
                 if let delay = try? await tcpTime(server) {
                     delays[server.id] = delay
                     success += 1
                 }
-                if stopBatch { break }
                 tested += 1
             }
             let result = "TCP · проверено: \(tested) из \(servers.count), успешно: \(success)"
@@ -437,26 +437,21 @@ final class ClientModel: ObservableObject {
         }
     }
 
+    var canTestTCP: Bool { idle || status == .connected }
+
     private func tcpTime(_ server: ServerEntry) async throws -> Int {
-            guard idle else { throw VPNError("Для прямой проверки TCP отключите VPN.") }
-            guard let port = NWEndpoint.Port(rawValue: UInt16(exactly: server.port) ?? 0), server.port != 0 else {
-                throw VPNError("Некорректный порт сервера.")
-            }
-            let connection = NWConnection(host: NWEndpoint.Host(server.host), port: port, using: .tcp)
-            let started = DispatchTime.now()
-            connection.start(queue: .global(qos: .utility))
-            defer { connection.cancel() }
-            for _ in 0..<240 {
-                if tcpProgress != nil && stopBatch { throw CancellationError() }
-                guard vpn.status == .disconnected || vpn.status == .invalid else { throw VPNError("VPN уже подключён.") }
-                switch connection.state {
-                case .ready:
-                    return max(1, Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000))
-                case .failed, .cancelled: throw VPNError("Не удалось установить TCP-соединение.")
-                default: try await Task.sleep(nanoseconds: 25_000_000)
-                }
-            }
-            throw VPNError("Сервер не ответил на TCP-подключение.")
+        let probe = TCPProbe(host: server.host, port: server.port)
+        let before = vpn.status
+        let result: Int?
+        switch before {
+        case .connected: result = try await vpn.directTCP(probe)
+        case .invalid, .disconnected: result = await probe.run()
+        default: throw VPNError("Дождитесь смены состояния VPN.")
+        }
+        guard before == vpn.status, let result else {
+            throw VPNError("Не удалось измерить TCP-соединение.")
+        }
+        return result
     }
 
     func testHTTPS(_ servers: [ServerEntry]) async {
@@ -521,14 +516,14 @@ final class ClientModel: ObservableObject {
                 health = "HTTPS · HTTP \(options.expected)"
             } catch {
                 guard !Task.isCancelled, !busy, epoch == connectionEpoch, vpn.status == .connected else { continue }
-                failures += 1
+                if failures == 0 { log("Ошибка проверки HTTPS: " + error.localizedDescription) }
                 health = "Не удалось проверить HTTPS"
-                if failures == 1 { log("Ошибка проверки HTTPS: " + error.localizedDescription) }
-                guard options.recovery, failures >= 2, recoveries < 3,
-                      Date().timeIntervalSince(lastRecovery ?? .distantPast) >= 60,
-                      let issue = error as? URLError,
+                guard let issue = error as? URLError,
                       [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(issue.code)
-                else { continue }
+                else { failures = 0; continue }
+                failures += 1
+                guard options.recovery, failures >= 2, recoveries < 3,
+                      Date().timeIntervalSince(lastRecovery ?? .distantPast) >= 60 else { continue }
                 failures = 0
                 recoveries += 1
                 lastRecovery = Date()

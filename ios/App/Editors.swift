@@ -140,11 +140,12 @@ struct ShareServerView: View {
 
 struct ServerDetailsView: View {
     @Environment(\.dismiss) private var dismiss
+    @ObservedObject var model: ClientModel
     let server: ServerEntry
-    let delay: Int?
-    let httpsDelay: Int?
-    let canTest: Bool
-    let busy: Bool
+    private var delay: Int? { model.delays[server.id] }
+    private var httpsDelay: Int? { model.httpsDelays[server.id] }
+    private var canTest: Bool { model.canTestTCP }
+    private var busy: Bool { model.busy }
     let onSave: (String) -> Void
     let onTest: () -> Void
     let onHTTPS: () -> Void
@@ -212,7 +213,7 @@ struct SubscriptionView: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(value.attempted == nil ? "Добавить" : "Обновить") { save(value) }
+                    Button(LocalizedStringKey(value.attempted == nil ? "Добавить" : "Обновить")) { save(value) }
                         .disabled(value.name.trimmingCharacters(in: .whitespaces).isEmpty || value.url.isEmpty)
                 }
             }
@@ -248,6 +249,10 @@ struct ProbeSettings: View {
                 Text("Контроль соединения")
             } footer: {
                 Text("Работает, пока приложение открыто и VPN подключён. После двух сетевых ошибок подряд клиент может переподключить VPN до трёх раз. Во время переподключения трафик может идти напрямую.")
+            }
+            Section {
+                Text("При TCP-проверке приложение обращается к адресам серверов вне VPN. При остановке завершается текущий замер.")
+                    .font(.footnote).foregroundStyle(.secondary)
             }
             Button("Вернуть стандартные настройки") { options = ProbeOptions(); error = nil }
             if let error { Text(error).foregroundStyle(.red) }
@@ -352,7 +357,7 @@ struct RouteEditorView: View {
                 }
                 Button("Отмена", role: .cancel) {}
             } message: { Text("Изменения профиля вступят в силу после сохранения.") }
-            .navigationTitle(readOnly ? route.name : "Профиль RoutingA")
+            .navigationTitle(readOnly ? Text(route.name) : Text("Профиль RoutingA"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(readOnly ? "Закрыть" : "Отмена") { dismiss() } }
@@ -377,7 +382,7 @@ struct DeleteSheet: View {
         NavigationStack {
             Form {
                 Text(name)
-                if !detail.isEmpty { Text(detail).foregroundStyle(.secondary) }
+                if !detail.isEmpty { Text(LocalizedStringKey(detail)).foregroundStyle(.secondary) }
                 Button("Удалить", role: .destructive, action: remove)
             }
             .navigationTitle("Подтверждение удаления")
