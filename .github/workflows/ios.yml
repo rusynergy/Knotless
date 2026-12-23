@@ -93,10 +93,12 @@ jobs:
           xcrun simctl launch "$device" app.knotless.ios -AppleLanguages '(ru)' -AppleLocale ru_RU
           sleep 4
           xcrun simctl io "$device" screenshot ios/.build/Screenshots/privacy.png
-          xcrun simctl launch --terminate-running-process "$device" app.knotless.ios \
-            -privacyNoticeAcknowledged YES -AppleLanguages '(ru)' -AppleLocale ru_RU
-          sleep 7
-          xcrun simctl io "$device" screenshot ios/.build/Screenshots/servers.png
+          for screen in routing servers; do
+            xcrun simctl launch --terminate-running-process "$device" app.knotless.ios \
+              -privacyNoticeAcknowledged YES -captureScreen "$screen" -AppleLanguages '(ru)' -AppleLocale ru_RU
+            sleep 10
+            xcrun simctl io "$device" screenshot "ios/.build/Screenshots/$screen.png"
+          done
       - name: Save screenshots
         if: inputs.screenshots
         uses: actions/upload-artifact@v4

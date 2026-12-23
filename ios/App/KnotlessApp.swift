@@ -50,6 +50,9 @@ struct ClientView: View {
     }
 
     var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        let capture = UserDefaults.standard.string(forKey: "captureScreen")
+        #endif
         TabView {
             NavigationStack { serverPage }
                 .tabItem { Label("Сервера", systemImage: "server.rack") }
@@ -60,6 +63,11 @@ struct ClientView: View {
         }
         .preferredColorScheme(model.data.theme == "dark" ? .dark : model.data.theme == "light" ? .light : nil)
         .sheet(item: $sheet, content: sheetContent)
+        #if DEBUG && targetEnvironment(simulator)
+        .onChange(of: model.ready) { loaded in
+            if loaded, capture == "routing", let route = model.data.routes.first { sheet = .route(route) }
+        }
+        #endif
         .alert("Knotless", isPresented: Binding(
             get: { model.error != nil || model.notice != nil },
             set: { if !$0 { model.error = nil; model.notice = nil } }

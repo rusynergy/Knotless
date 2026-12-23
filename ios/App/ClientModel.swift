@@ -62,6 +62,24 @@ final class ClientModel: ObservableObject {
         defer { busy = false }
         do {
             defaultRules = try await engine.call("defaultRules")
+            #if DEBUG && targetEnvironment(simulator)
+            if UserDefaults.standard.string(forKey: "captureScreen") != nil {
+                let links = ["office", "home", "lab"].map {
+                    "vless://11111111-2222-4333-8444-555555555555@\($0).example.com:443?security=tls&type=tcp#\($0)"
+                }
+                let batch: LinkBatch = try await engine.call("parseLinks", [links.joined(separator: "\n")])
+                data.servers = batch.links
+                for (i, title) in ["Офис", "Дом", "Лаборатория"].enumerated() { data.servers[i].name = title }
+                data.selectedServer = data.servers.first?.id
+                data.routes = [
+                    RouteProfile(name: "Рабочая сеть", source: "default: direct\n\ndomain(domain:example.com) -> proxy\nip(geoip:private) -> direct\nnetwork(udp) && port(443) -> block"),
+                    RouteProfile(name: "Домашняя сеть", source: defaultRules)
+                ]
+                data.selectedRoute = data.routes.first?.id
+                ready = true
+                return
+            }
+            #endif
             if let stored = try Profile.read(ClientData.self, account: account) {
                 data = stored
             } else if let legacy = try Profile.load() {
