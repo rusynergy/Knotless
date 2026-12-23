@@ -6,6 +6,7 @@ import { makeProfile } from './config';
 Object.assign(globalThis, {
   knotless: {
     defaultRules: () => DEFAULT_RULES,
+    ruleCount: (source: string) => compileRouting(source).rules.length,
     validateRules: (source: string) => { compileRouting(source); return true; },
     validateFragment: (value: Parameters<typeof fragmentMask>[0]) => { if (value.enabled) fragmentMask(value); return true; },
     parseLinks: (text: string) => {

@@ -54,7 +54,15 @@ struct FragmentOptions: Codable {
     var delay = "1-3"
 }
 
+struct ProbeOptions: Codable, Equatable {
+    var address = "https://cp.cloudflare.com/generate_204"
+    var expected = 204
+    var monitoring = false
+    var recovery = false
+}
+
 struct ClientData: Codable {
+    var probes: ProbeOptions?
     var servers: [ServerEntry] = []
     var subscriptions: [Subscription] = []
     var routes: [RouteProfile] = []

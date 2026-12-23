@@ -23,7 +23,7 @@ struct ClientView: View {
     @StateObject private var model = ClientModel()
     @Environment(\.scenePhase) private var scenePhase
     @State private var search = ""
-    @State private var sortByDelay = false
+    @AppStorage("serverOrder") private var serverOrder = "original"
     @State private var sheet: ClientSheet?
     @State private var confirmingDataDeletion = false
 
@@ -31,10 +31,14 @@ struct ClientView: View {
         let filtered = model.data.servers.filter {
             search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.endpoint.localizedCaseInsensitiveContains(search)
         }
-        guard sortByDelay else { return filtered }
+        if serverOrder == "name" {
+            return filtered.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        }
+        guard serverOrder == "https" || serverOrder == "tcp" else { return filtered }
+        let delay = serverOrder == "tcp" ? model.delays : model.httpsDelays
         return filtered.enumerated().sorted {
-            let lhs = model.httpsDelays[$0.element.id] ?? Int.max
-            let rhs = model.httpsDelays[$1.element.id] ?? Int.max
+            let lhs = delay[$0.element.id] ?? Int.max
+            let rhs = delay[$1.element.id] ?? Int.max
             return lhs == rhs ? $0.offset < $1.offset : lhs < rhs
         }.map { $0.element }
     }
@@ -62,6 +66,9 @@ struct ClientView: View {
         }
         .task { await model.observeStatus() }
         .task(id: scenePhase) {
+            if scenePhase == .active { await model.watchHealth() }
+        }
+        .task(id: scenePhase) {
             if scenePhase == .active { await model.watchTraffic() }
         }
     }
@@ -76,6 +83,9 @@ struct ClientView: View {
                         .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(connectionStatus).font(.headline)
+                        if model.connected, let health = model.health {
+                            Text(health).font(.caption).foregroundStyle(.secondary)
+                        }
                         if let server = model.selectedServer {
                             Text(server.name).font(.subheadline).foregroundStyle(.secondary)
                         }
@@ -87,6 +97,14 @@ struct ClientView: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(model.busy || !model.ready || (model.idle && model.selectedServer == nil))
                     .frame(maxWidth: .infinity, alignment: .center)
+            }
+            if let progress = model.tcpProgress {
+                HStack {
+                    ProgressView()
+                    Text(progress).monospacedDigit()
+                    Spacer()
+                    Button("Остановить") { model.cancelTCP() }
+                }
             }
             if let traffic = model.traffic {
                 Section("Трафик VPN") {
@@ -180,7 +198,15 @@ struct ClientView: View {
                     Button { Task { await model.testHTTPS(servers) } } label: {
                         Label("Проверить HTTPS у серверов", systemImage: "timer")
                     }.disabled(servers.isEmpty || model.busy)
-                    Toggle("Сортировать по HTTPS-задержке", isOn: $sortByDelay)
+                    Button { Task { await model.testAllTCP(servers) } } label: {
+                        Label("Проверить TCP у серверов", systemImage: "stopwatch")
+                    }.disabled(servers.isEmpty || !model.idle || model.busy)
+                    Picker("Сортировка", selection: $serverOrder) {
+                        Text("В порядке добавления").tag("original")
+                        Text("По имени").tag("name")
+                        Text("По задержке HTTPS").tag("https")
+                        Text("По задержке TCP").tag("tcp")
+                    }
                 } label: { Label("Добавить или сортировать", systemImage: "plus") }
                 .disabled(!model.ready)
             }
@@ -263,6 +289,9 @@ struct ClientView: View {
                 NavigationLink("DNS и фрагментация TCP") {
                     NetworkOptionsView(model: model, dns: model.data.dns, fragment: model.data.fragment)
                 }.disabled(!model.ready)
+                NavigationLink("Проверка соединения") {
+                    ProbeSettings(model: model, options: model.probes)
+                }.disabled(!model.ready)
                 Button("Проверить системный HTTPS") { Task { await model.checkConnection() } }
                     .disabled(!model.connected || model.busy)
                 NavigationLink("Журнал сеанса") {
@@ -272,6 +301,9 @@ struct ClientView: View {
                             Text(model.diagnostics[i]).font(.footnote.monospaced()).textSelection(.enabled)
                         }
                     }.navigationTitle("Журнал")
+                    .toolbar {
+                        Button("Очистить") { model.clearLog() }.disabled(model.diagnostics.isEmpty)
+                    }
                 }
             }
             Section("Приложение") {
@@ -324,7 +356,7 @@ struct ClientView: View {
             SubscriptionView(value: sub, save: { value in perform { await model.updateSubscription(value) } },
                              remove: { sheet = .deleteSubscription(sub) })
         case .route(let route):
-            RouteEditorView(route: route, load: model.routeText,
+            RouteEditorView(route: route, defaults: model.defaultRules, validate: model.ruleCount, load: model.routeText,
                             save: { value in perform { await model.saveRoute(value) } })
         case .deleteServer(let server):
             DeleteSheet(name: server.name, remove: { perform { await model.deleteServer(server) } })

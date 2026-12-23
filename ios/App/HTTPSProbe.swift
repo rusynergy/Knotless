@@ -13,11 +13,11 @@ enum HTTPSProbe {
         let data: Batch?
     }
 
-    static func run(_ configurations: [String]) throws -> [Result] {
+    static func run(_ configurations: [String], url: String) throws -> [Result] {
         let payload: [String: Any] = [
             "configs": configurations.map { ["xrayJson": $0, "outboundTag": "proxy"] },
             "timeout": 8,
-            "url": "https://cp.cloudflare.com/generate_204"
+            "url": url
         ]
         let request: [String: Any] = ["apiVersion": 3, "method": "pingBatch", "payload": payload]
         let bytes = try JSONSerialization.data(withJSONObject: request)

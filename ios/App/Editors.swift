@@ -220,12 +220,62 @@ struct SubscriptionView: View {
     }
 }
 
+struct ProbeSettings: View {
+    @ObservedObject var model: ClientModel
+    @State var options: ProbeOptions
+    @Environment(\.dismiss) private var dismiss
+    @State private var error: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("HTTPS URL", text: $options.address)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                Picker("Ожидаемый HTTP-код", selection: $options.expected) {
+                    ForEach(200...299, id: \.self) { code in Text(String(code)).tag(code) }
+                }
+            } header: {
+                Text("Тестовый адрес")
+            } footer: {
+                Text("Адрес используется для проверки серверов и системного соединения. Код ответа проверяется только для системного HTTPS. Выбирайте стабильный адрес без личных данных.")
+            }
+            Section {
+                Toggle("Проверять каждые 30 секунд", isOn: $options.monitoring)
+                if options.monitoring {
+                    Toggle("Восстанавливать VPN при сбое", isOn: $options.recovery)
+                }
+            } header: {
+                Text("Контроль соединения")
+            } footer: {
+                Text("Работает, пока приложение открыто и VPN подключён. После двух сетевых ошибок подряд клиент может переподключить VPN до трёх раз. Во время переподключения трафик может идти напрямую.")
+            }
+            Button("Вернуть стандартные настройки") { options = ProbeOptions(); error = nil }
+            if let error { Text(error).foregroundStyle(.red) }
+        }
+        .navigationTitle("Проверка соединения")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            Button("Сохранить") {
+                if !options.monitoring { options.recovery = false }
+                do { try model.saveProbes(options); dismiss() }
+                catch { self.error = error.localizedDescription }
+            }.disabled(model.busy)
+        }
+    }
+}
+
 struct RouteEditorView: View {
     @Environment(\.dismiss) private var dismiss
     @State var route: RouteProfile
     @State private var url = ""
     @State private var downloading = false
     @State private var error: String?
+    @State private var count: Int?
+    @State private var syntaxError: String?
+    @State private var validatedSource: String?
+    @State private var confirmReset = false
+    let defaults: String
+    let validate: (String) async throws -> Int
     let load: (String) async throws -> String
     let save: (RouteProfile) -> Void
 
@@ -259,8 +309,49 @@ struct RouteEditorView: View {
                             .font(.body.monospaced()).textInputAutocapitalization(.never).autocorrectionDisabled()
                             .frame(minHeight: 240).accessibilityLabel("Правила RoutingA")
                     }
+                    if let syntaxError {
+                        Label(syntaxError, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    } else if validatedSource == route.source, let count {
+                        Label("Синтаксис проверен · правил: \(count)", systemImage: "checkmark.circle")
+                            .foregroundStyle(.green)
+                    } else {
+                        ProgressView("Проверка правил")
+                    }
+                }
+                if !readOnly {
+                    Section {
+                        DisclosureGroup("Примеры RoutingA") {
+                            Text("Срабатывает первое подходящее правило. Задайте действие по умолчанию через default.")
+                            Text(verbatim: "default: proxy\ndomain(domain:example.com) -> direct\nnetwork(udp) && port(443) -> block\nip(geoip:private) -> direct")
+                                .font(.footnote.monospaced()).textSelection(.enabled)
+                        }
+                        Button("Сбросить редактор", role: .destructive) { confirmReset = true }
+                            .disabled(downloading || route.source == defaults)
+                    }
                 }
             }
+            .task(id: route.source) {
+                let input = route.source
+                validatedSource = nil
+                syntaxError = nil
+                do {
+                    try await Task.sleep(nanoseconds: 250_000_000)
+                    let result = try await validate(input)
+                    guard !Task.isCancelled, input == route.source else { return }
+                    count = result
+                    validatedSource = input
+                } catch {
+                    guard !Task.isCancelled, input == route.source else { return }
+                    syntaxError = error.localizedDescription
+                }
+            }
+            .confirmationDialog("Вернуть стандартные правила?", isPresented: $confirmReset, titleVisibility: .visible) {
+                Button("Сбросить редактор", role: .destructive) {
+                    route.source = defaults
+                    error = nil
+                }
+                Button("Отмена", role: .cancel) {}
+            } message: { Text("Изменения профиля вступят в силу после сохранения.") }
             .navigationTitle(readOnly ? route.name : "Профиль RoutingA")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -268,7 +359,7 @@ struct RouteEditorView: View {
                 if !readOnly {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Сохранить") { save(route) }
-                            .disabled(downloading || route.name.trimmingCharacters(in: .whitespaces).isEmpty)
+                            .disabled(validatedSource != route.source || downloading || route.name.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
             }

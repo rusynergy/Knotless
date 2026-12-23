@@ -19,6 +19,36 @@ final class ClientModel: ObservableObject {
     @Published var error: String?
     @Published var notice: String?
 
+    @Published private(set) var health: String?
+    @Published private(set) var tcpProgress: String?
+    var probes: ProbeOptions { data.probes ?? ProbeOptions() }
+    private var connectionEpoch = 0
+    private var recoveries = 0
+    private var lastRecovery: Date?
+    private var stopBatch = false
+
+    func clearLog() { diagnostics.removeAll() }
+
+    func ruleCount(_ input: String) async throws -> Int {
+        try await engine.call("ruleCount", [input])
+    }
+
+    func saveProbes(_ value: ProbeOptions) throws {
+        guard ready, !busy else { throw VPNError("Дождитесь окончания операции.") }
+        let url = try HTTPSRedirects.url(value.address)
+        guard !(url.host ?? "").isEmpty, (200...299).contains(value.expected) else {
+            throw VPNError("Проверьте адрес и код HTTP (200–299).")
+        }
+        var next = data
+        next.probes = value
+        next.probes?.address = url.absoluteString
+        try store(next)
+        health = nil
+        connectionEpoch += 1
+        recoveries = 0
+        httpsDelays.removeAll()
+    }
+
     private let engine = ConfigurationEngine()
     private let vpn = VPNController()
     private let account = "client-library-v1"
@@ -56,6 +86,10 @@ final class ClientModel: ObservableObject {
 
     func observeStatus() async {
         for await _ in NotificationCenter.default.notifications(named: .NEVPNStatusDidChange) {
+            if status != vpn.status {
+                connectionEpoch += 1
+                health = nil
+            }
             status = vpn.status
         }
     }
@@ -226,6 +260,9 @@ final class ClientModel: ObservableObject {
             try await vpn.removeConfiguration()
             try Profile.removeActiveProfile()
             try store(ClientData())
+            health = nil
+            connectionEpoch += 1
+            recoveries = 0
             delays = [:]
             httpsDelays = [:]
             traffic = nil
@@ -321,6 +358,9 @@ final class ClientModel: ObservableObject {
 
     func toggleVPN() async {
         await operation {
+            health = nil
+            recoveries = 0
+            connectionEpoch += 1
             if !idle {
                 vpn.stop()
                 try await vpn.waitForDisconnection()
@@ -367,6 +407,37 @@ final class ClientModel: ObservableObject {
 
     func testTCP(_ server: ServerEntry) async {
         await operation {
+            delays.removeValue(forKey: server.id)
+            delays[server.id] = try await tcpTime(server)
+        }
+    }
+
+    func cancelTCP() { stopBatch = true }
+
+    func testAllTCP(_ servers: [ServerEntry]) async {
+        await operation {
+            stopBatch = false
+            defer { tcpProgress = nil }
+            var success = 0
+            var tested = 0
+            for server in servers {
+                guard !stopBatch, vpn.status == .disconnected || vpn.status == .invalid else { break }
+                tcpProgress = "TCP · \(tested + 1) из \(servers.count)"
+                delays.removeValue(forKey: server.id)
+                if let delay = try? await tcpTime(server) {
+                    delays[server.id] = delay
+                    success += 1
+                }
+                if stopBatch { break }
+                tested += 1
+            }
+            let result = "TCP · проверено: \(tested) из \(servers.count), успешно: \(success)"
+            log(result)
+            notice = result
+        }
+    }
+
+    private func tcpTime(_ server: ServerEntry) async throws -> Int {
             guard idle else { throw VPNError("Для прямой проверки TCP отключите VPN.") }
             guard let port = NWEndpoint.Port(rawValue: UInt16(exactly: server.port) ?? 0), server.port != 0 else {
                 throw VPNError("Некорректный порт сервера.")
@@ -376,16 +447,16 @@ final class ClientModel: ObservableObject {
             connection.start(queue: .global(qos: .utility))
             defer { connection.cancel() }
             for _ in 0..<240 {
+                if tcpProgress != nil && stopBatch { throw CancellationError() }
+                guard vpn.status == .disconnected || vpn.status == .invalid else { throw VPNError("VPN уже подключён.") }
                 switch connection.state {
                 case .ready:
-                    delays[server.id] = Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000)
-                    return
+                    return max(1, Int((DispatchTime.now().uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000))
                 case .failed, .cancelled: throw VPNError("Не удалось установить TCP-соединение.")
                 default: try await Task.sleep(nanoseconds: 25_000_000)
                 }
             }
             throw VPNError("Сервер не ответил на TCP-подключение.")
-        }
     }
 
     func testHTTPS(_ servers: [ServerEntry]) async {
@@ -401,8 +472,9 @@ final class ClientModel: ObservableObject {
                     configs.append(config)
                     httpsDelays.removeValue(forKey: server.id)
                 }
+                let target = probes.address
                 let prepared = configs
-                let results = try await Task.detached(priority: .utility) { try HTTPSProbe.run(prepared) }.value
+                let results = try await Task.detached(priority: .utility) { try HTTPSProbe.run(prepared, url: target) }.value
                 guard results.count == batch.count else { throw VPNError("Не удалось получить результаты проверки HTTPS.") }
                 for (server, result) in zip(batch, results) {
                     if result.success { httpsDelays[server.id] = result.delay }
@@ -414,12 +486,75 @@ final class ClientModel: ObservableObject {
         }
     }
 
+    private func probeSystem(_ options: ProbeOptions) async throws {
+        var request = URLRequest(url: try HTTPSRedirects.url(options.address))
+        request.timeoutInterval = 8
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForResource = 10
+        let session = URLSession(configuration: config, delegate: HTTPSRedirects(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let (_, response) = try await session.bytes(for: request)
+        guard let http = response as? HTTPURLResponse else { throw VPNError("Нет ответа HTTP.") }
+        guard http.statusCode == options.expected else {
+            throw VPNError("Получен HTTP \(http.statusCode), ожидался \(options.expected).")
+        }
+    }
+
+    func watchHealth() async {
+        var failures = 0
+        var epoch = connectionEpoch
+        while !Task.isCancelled {
+            do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
+            if epoch != connectionEpoch { failures = 0; epoch = connectionEpoch }
+            guard ready, !busy, probes.monitoring, vpn.status == .connected else {
+                failures = 0
+                continue
+            }
+            let options = probes
+            do {
+                try await probeSystem(options)
+                guard !Task.isCancelled, epoch == connectionEpoch, vpn.status == .connected else { continue }
+                if failures > 0 { log("Проверка соединения снова проходит") }
+                failures = 0
+                recoveries = 0
+                health = "HTTPS · HTTP \(options.expected)"
+            } catch {
+                guard !Task.isCancelled, !busy, epoch == connectionEpoch, vpn.status == .connected else { continue }
+                failures += 1
+                health = "Не удалось проверить HTTPS"
+                if failures == 1 { log("Ошибка проверки HTTPS: " + error.localizedDescription) }
+                guard options.recovery, failures >= 2, recoveries < 3,
+                      Date().timeIntervalSince(lastRecovery ?? .distantPast) >= 60,
+                      let issue = error as? URLError,
+                      [.timedOut, .networkConnectionLost, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains(issue.code)
+                else { continue }
+                failures = 0
+                recoveries += 1
+                lastRecovery = Date()
+                // Complete the restart even if the foreground monitor is cancelled.
+                await Task { await self.recoverTunnel(epoch) }.value
+            }
+        }
+    }
+
+    private func recoverTunnel(_ epoch: Int) async {
+        await operation {
+            guard epoch == connectionEpoch, vpn.status == .connected, probes.recovery,
+                  let profile = try Profile.load() else { return }
+            log("Переподключение VPN после ошибок сети · \(recoveries)/3")
+            vpn.stop()
+            try await vpn.waitForDisconnection()
+            try await vpn.start(profile)
+            try await vpn.waitForConnection()
+            log("VPN переподключён")
+        }
+    }
+
     func checkConnection() async {
         await operation {
             guard connected else { throw VPNError("Сначала подключите VPN.") }
-            var request = URLRequest(url: try HTTPSRedirects.url("https://www.apple.com/library/test/success.html"))
-            request.timeoutInterval = 10
-            _ = try await HTTPSRedirects.download(request)
+            try await probeSystem(probes)
             notice = "HTTPS-запрос через системный маршрут выполнен."
             log("Проверка HTTPS завершена")
         }
