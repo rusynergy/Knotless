@@ -2,6 +2,18 @@ import Foundation
 import LibXray
 
 enum HTTPSProbe {
+    static let coreVersion: String = {
+        struct VersionReply: Decodable {
+            struct Payload: Decodable { let version: String }
+            let data: Payload
+        }
+        var request = #"{"apiVersion":3,"method":"xrayVersion","payload":{}}"#.utf8CString
+        guard let response = request.withUnsafeMutableBufferPointer({ CGoInvoke($0.baseAddress) }) else { return "—" }
+        defer { CGoFree(response) }
+        let bytes = Data(String(cString: response).utf8)
+        return (try? JSONDecoder().decode(VersionReply.self, from: bytes))?.data.version ?? "—"
+    }()
+
     struct Result: Decodable, Sendable {
         let success: Bool
         let delay: Int

@@ -3,9 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 build="$PWD/.build"
-version=v26.11.9
-archive="$build/libxray-apple-cgo.zip"
-geo_archive="$build/xray-android-arm64-v8a.zip"
+version=v26.12.22
+geo_archive="$build/xray-$version-geodata.zip"
 mkdir -p "$build/Geo" "$build/Assets.xcassets/AppIcon.appiconset"
 download() {
   local url="$1" file="$2" sha="$3"
@@ -17,17 +16,58 @@ download() {
     printf '%s  %s\n' "$sha" "$file" | shasum -a 256 -c -
   fi
 }
-download "https://github.com/XTLS/libXray/releases/download/$version/libxray-apple-cgo.zip" "$archive" \
-  7c58346709f1856782a48d8f9926fb815c8ad1bbaf9e5d9dec4ee0cd1f41ed6f
 download "https://github.com/XTLS/Xray-core/releases/download/$version/Xray-android-arm64-v8a.zip" "$geo_archive" \
-  edcefc25b9b3195b11e18624c8269a969d6aabc39c6298a9a5ab29de15d46f3b
+  ba5dd0993cb79f43f061cdc786d1b01bd7476782696d787b4e43388daf129373
 
-if [[ ! -d "$build/LibXray.xcframework" ]]; then
-  unzip -oq "$archive" -d "$build/upstream"
-  framework="$(find "$build/upstream" -type d -name LibXray.xcframework -print -quit)"
-  [[ -n "$framework" ]]
-  ditto "$framework" "$build/LibXray.xcframework"
-fi
+# The upstream Apple binary still embeds the November core. Build the C bridge
+# from pinned commits and verify the actual linked module before packaging.
+bridge_sha=5a0f7d8d1c28b34afb5727b04b26a10f6dbac7e3
+core_sha=cb0b20ee851d7fd68a903756b0c6ae3cd6486349
+work="$(mktemp -d "$build/xray.XXXXXX")"
+trap 'rm -rf "$work"' EXIT
+checkout() {
+  local repo="$1" sha="$2" dest="$3"
+  git init -q "$dest"
+  git -C "$dest" fetch --quiet --depth=1 "https://github.com/XTLS/$repo.git" "$sha"
+  git -C "$dest" checkout -q --detach FETCH_HEAD
+  [[ "$(git -C "$dest" rev-parse HEAD)" == "$sha" ]]
+}
+checkout libXray "$bridge_sha" "$work/bridge"
+checkout Xray-core "$core_sha" "$work/core"
+(
+  cd "$work/bridge"
+  export GOWORK=off
+  go mod edit -replace=github.com/xtls/xray-core=../core
+  cat > "$work/check.go" <<'GO'
+package main
+import (
+  "fmt"
+  "github.com/xtls/xray-core/common/version"
+)
+func main() { fmt.Println(version.String()) }
+GO
+  actual="$(go run -mod=mod "$work/check.go")"
+  echo "Xray-core $actual ($core_sha)"
+  [[ "v$actual" == "$version" ]]
+  mkdir -p "$work/include"
+  cp build/template/module.modulemap "$work/include/"
+  libs=()
+  for sdk in iphoneos iphonesimulator; do
+    mkdir -p "$work/$sdk"
+    target=arm64-apple-ios16.0
+    if [[ "$sdk" == iphonesimulator ]]; then target="$target-simulator"; fi
+    flags="-isysroot $(xcrun --sdk "$sdk" --show-sdk-path) -target $target"
+    GOOS=ios GOARCH=arm64 CGO_ENABLED=1 CC="$(xcrun --sdk "$sdk" -f clang)" \
+      CXX="$(xcrun --sdk "$sdk" -f clang++)" CGO_CFLAGS="$flags" CGO_CXXFLAGS="$flags" CGO_LDFLAGS="$flags" \
+      go build -mod=mod -tags=ios -trimpath -buildvcs=false -ldflags="-s -w -buildid=" \
+        -buildmode=c-archive -o "$work/$sdk/libXray.a" ./cgo_bridge
+    libs+=(-library "$work/$sdk/libXray.a" -headers "$work/include")
+  done
+  cp "$work/iphoneos/libXray.h" "$work/include/"
+  xcodebuild -create-xcframework "${libs[@]}" -output "$work/LibXray.xcframework"
+  if [[ -d "$build/LibXray.xcframework" ]]; then mv "$build/LibXray.xcframework" "$work/old.xcframework"; fi
+  mv "$work/LibXray.xcframework" "$build/"
+)
 unzip -ojq "$geo_archive" geoip.dat geosite.dat -d "$build/Geo"
 node prepare.mjs
 xcrun swift render-icon.swift ../src-tauri/icons/icon.png "$build/Assets.xcassets/AppIcon.appiconset/Icon.png"

@@ -43,6 +43,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: brew install xcodegen
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
       - run: bash ios/prepare-apple.sh
       - name: Build for iPhone
         if: inputs.screenshots != true
@@ -115,6 +119,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: brew install xcodegen
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
       - run: bash ios/prepare-apple.sh
       - name: Sign and distribute
         env:

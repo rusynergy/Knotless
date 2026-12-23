@@ -331,7 +331,7 @@ struct ClientView: View {
                     Text("Светлое").tag("light")
                     Text("Тёмное").tag("dark")
                 }.disabled(!model.ready || model.busy)
-                LabeledContent("Ядро Xray", value: "26.11.9")
+                LabeledContent("Ядро Xray", value: HTTPSProbe.coreVersion)
                 if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                     LabeledContent("Версия", value: version)
                 }
